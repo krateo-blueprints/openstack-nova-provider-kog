@@ -98,7 +98,12 @@ jobs:
     #
     # The marker's date is when the float was recorded here, not when the
     # decision was taken -- the decision dates are above.
-    uses: krateo-platformops/.github/.github/workflows/release-notes.yaml@main # floating: 2026-11-18
+    uses: krateo-platformops/.github/.github/workflows/release-notes.yaml@b963a32a7dc993fb2b342f4b5caed765e6ec2fea # 3.8.1
+    # Pinned 2026-12-05. @main meant the code that ran was whatever was on main that day, so this
+    # repo's 0.1.9-0.1.13 executed PRE-3.4.0 code and published fallback bodies on GREEN runs: the
+    # red gate did not exist yet. 3.8.1 ends the run RED on a fallback. Measured end to end by
+    # github-provider-kog (run 47560552841): the body goes from the legacy sentence to the marked
+    # <!-- krateo-release-notes:fallback -->, both sinks SKIP, and the run conclusion is failure.
     permissions:
       contents: write # the release body and the CHANGELOG commit
       id-token: write # claude-code-action's GitHub App auth; the reusable cannot grant itself this
