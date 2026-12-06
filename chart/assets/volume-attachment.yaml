@@ -20,6 +20,7 @@
 #    listed there carries this risk today (check the rd-*.yaml for this asset).
 #     POST /servers/{server_id}/os-volume_attachments response 200 volumeAttachment.device
 #     GET /servers/{server_id}/os-volume_attachments/{volume_id} response 200 volumeAttachment.device
+# T2b one-element tuples (prefixItems + maxItems 1) rewritten to `items`: 0
 # T3 patterns dropped: 0
 # T4 enums narrowed: 0
 # T5 success code: upstream contradicts itself; recorded per policy (follow upstream prose), evidence per entry: 2
