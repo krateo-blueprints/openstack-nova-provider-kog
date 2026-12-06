@@ -40,10 +40,13 @@ WHAT IS TRANSFORMED, each counted and written into the generated file's header:
   T5 success code        upstream's structured `responses:` keys (201, 204) CONTRADICT its
                          own prose ("Normal response codes: 200" / "202"), so upstream has
                          no single answer. The generator does not choose: an unrecorded
-                         conflict REFUSES. Every recorded value in STATUS_CODE_EXCEPTIONS
-                         follows upstream's PROSE (the chart's consistent policy), with a
-                         per-entry evidence field; only POST /servers is independently
-                         corroborated, all other entries are "unconfirmed".
+                         conflict REFUSES. Every recorded entry in STATUS_CODE_EXCEPTIONS is a
+                         LIST of codes and the generator DECLARES ALL OF THEM as the
+                         operation's success codes: the union of the structured key and every
+                         code the prose names. Neither reading can then strand a CR, and the
+                         asset is faithful to both of upstream's statements instead of a guess
+                         at which one it meant. A recorded list that is not exactly that union
+                         REFUSES. No code is measured against a live Nova (#375).
   T6 (removed)           `x-openstack` / `x-*` keys are now KEPT: min-ver provenance, and
                          oasgen allowlists only x-kubernetes-* so it ignores the rest.
   ADHERENCE (Diego, 2026-12-06: "100% adherence to upstream"): every top-level property of a body
@@ -119,53 +122,41 @@ FLAVOR = dict(
     ],
 )
 # POLICY, not derivation. Where upstream's structured `responses:` key and its own prose
-# ("Normal response codes: ...") disagree, the chart's documents follow the PROSE; where the prose
-# lists several codes, the one the hand-written document already had. The policy is applied
-# consistently across every asset. The structured key is never preferred: it is the outlier at
-# every delete below (204 vs prose 202). Each entry carries its own evidence, because the
-# policy is independently corroborated at ONE operation only (POST /servers, 202: oasgen
-# warns on exactly that create and on no other, measured against five controls). Everything
-# else is "unconfirmed": not measured against a live Nova. A deleted-at-202 entry has NO
-# secondary signal (oasgen does not warn on it), so a silent regression to 204 would be
-# invisible; the self-test pins that. Keyed by (method, path) so a new conflict cannot silently
-# inherit a rule. Value: (code, evidence).
+# ("Normal response codes: ...") disagree, upstream has contradicted itself and the generator
+# DECLARES BOTH: every entry below is the sorted UNION of the key and every code the prose names.
+# Declaring one value is a bet: if Nova sends the other, a successful call is read as a failure
+# and strands the CR. Declaring the union cannot do that, and it is faithful to what upstream
+# said rather than a guess at which statement it meant. `success_code` REFUSES an entry whose
+# list is not exactly that union, so a record cannot drift from upstream silently, and refuses a
+# conflict with no entry, so a new one cannot inherit a rule. NO code is measured against a live
+# Nova (#375); POST /servers has one independent signal (oasgen warns on exactly that create when
+# the declared code differs from what Nova returns, measured against five controls, and Nova
+# returns 202 Accepted); that signal was taken with a SINGLE declared code and has NOT been
+# re-measured against a two-code declaration. Keyed by (method, path). Value: (codes, evidence).
 UNCONFIRMED = "unconfirmed: not measured against a live Nova"
+def _both(key, prose, extra=""):
+    return (f"upstream contradicts itself: its structured `responses` key says {key}, its prose says "
+            f"{prose}; both are declared so neither reading strands a CR; " + UNCONFIRMED + extra)
+
 STATUS_CODE_EXCEPTIONS = {
-    ("post", "/flavors"): ("200", UNCONFIRMED + "; prose says 200"),
-    ("delete", "/flavors/{id}"): ("202", UNCONFIRMED + "; upstream's 204 is the outlier"),
+    ("post", "/flavors"): (("200", "201"), _both("201", "200")),
+    ("delete", "/flavors/{id}"): (("202", "204"), _both("204", "202")),
     ("post", "/servers/{server_id}/os-volume_attachments"): (
-        "200", UNCONFIRMED + "; upstream's own prose is microversion-qualified, 200 for 2.0-2.100 "
-        "which contains 2.1 (the chart sends no microversion header); the structured key (201) "
-        "stays contradicted"),
+        ("200", "201", "202"), _both("201", "'200 (microversions 2.0 - 2.100), 202 (microversion 2.101 - )'",
+        "; the prose is microversion-qualified, the chart sends no microversion header, and 2.1 lies in "
+        "the 200 range, so three codes are declared")),
     ("delete", "/servers/{server_id}/os-volume_attachments/{volume_id}"): (
-        "202", UNCONFIRMED + "; upstream's 204 is the outlier"),
-    # keypair: what main had (create 201, delete 202). Upstream: key 201 / prose "200, 201";
-    # key 204 / prose "202, 204".
-    # aggregate: what main had (create 200, delete 200). Upstream: POST key 201 / prose 200;
-    # DELETE key 204 / prose 200. The DELETE is read as written, not a typo: upstream's prose
-    # carries the identical line "Normal response codes: 200" on all four aggregate operations
-    # (list, create, show, delete), and the hand-written document already declared 200 for the
-    # delete ("OK - aggregate deleted"). Unlike every other delete here it is 200, not 202.
-    ("post", "/os-aggregates"): ("200", UNCONFIRMED + "; prose says 200"),
+        ("202", "204"), _both("204", "202")),
+    ("post", "/os-aggregates"): (("200", "201"), _both("201", "200")),
     ("delete", "/os-aggregates/{id}"): (
-        "200", UNCONFIRMED + "; prose says 200 (same line as all four aggregate operations; "
-        "read as written, not a typo); upstream's 204 is the outlier"),
-    # server-group: what main had (create 200). Upstream: POST key 201 / prose 200. DELETE is NOT an
-    # exception: key 204 and prose 204 agree.
-    # server: POST /servers. Upstream: key 201 / prose 202. The ONE entry corroborated independently
-    # of upstream: this repo measured create-response codes across all six documents (aggregate 200,
-    # flavor 200, keypair 201, quota 200, server-group 200, server 202) against oasgen's warning, which
-    # fires on exactly the one create whose declared code differs from what Nova returns -- one-to-one,
-    # five controls. Nova's POST /servers genuinely returns 202 Accepted. Generating from the structured
-    # key (201) would make that warning DISAPPEAR, which reads as progress and is a regression; the
-    # shape guard cannot see it (successCodes is shape-neutral on a create). Do not change this to 201.
-    ("post", "/servers"): ("202", "corroborated: independent of upstream (oasgen warning fires one-to-one "
-                           "on this create only, five controls; Nova returns 202 Accepted); prose says 202"),
-    # quota: what main had (PUT 200, GET 200, DELETE 202). Upstream: DELETE key 204 / prose 202.
-    ("delete", "/os-quota-sets/{tenant_id}"): ("202", UNCONFIRMED + "; upstream's 204 is the outlier"),
-    ("post", "/os-server-groups"): ("200", UNCONFIRMED + "; prose says 200"),
-    ("post", "/os-keypairs"): ("201", UNCONFIRMED + "; prose lists 200 and 201, the document had 201"),
-    ("delete", "/os-keypairs/{name}"): ("202", UNCONFIRMED + "; prose lists 202 and 204, the document had 202"),
+        ("200", "204"), _both("204", "200", "; the prose line is identical on all four aggregate operations")),
+    ("post", "/servers"): (("201", "202"), _both("201", "202",
+        "; independent signal for 202 only: oasgen's warning fired one-to-one on this create with 202 "
+        "declared alone, five controls, and Nova returns 202 Accepted; not re-measured with both declared")),
+    ("delete", "/os-quota-sets/{tenant_id}"): (("202", "204"), _both("204", "202")),
+    ("post", "/os-server-groups"): (("200", "201"), _both("201", "200")),
+    ("post", "/os-keypairs"): (("200", "201"), _both("201", "'200, 201'")),
+    ("delete", "/os-keypairs/{name}"): (("202", "204"), _both("204", "'202, 204'")),
 }
 
 VOLUME_ATTACHMENT = dict(
@@ -758,18 +749,20 @@ CODES_LINE_RE = re.compile(r"Normal response codes?:([^\n]*)")
 
 
 def success_code(uop, notes, what, recorded=None):
-    """Upstream's structured `responses` key vs the codes its own prose lists.
+    """Upstream's structured `responses` key vs the codes its own prose lists. Returns the LIST of
+    success codes to declare.
 
-    A conflict is ANY difference between {the key} and {every code the prose line lists}: a prose
-    line naming two codes ("200, 201", "202, 204", or "200 (microversions 2.0 - 2.100), 202 (...)")
-    is not agreement with a key that equals one of them, because which code applies depends on the
-    microversion and the structured key does not say. Such a spot needs a recorded exception."""
+    No prose line, or a prose line naming exactly the key: [key]. Any other difference is a
+    conflict (a prose line naming two codes, "200, 201", is not agreement with a key equal to one of
+    them: which applies depends on the microversion and the key does not say). A conflict needs a
+    recorded entry, and the entry must be exactly the sorted union of the key and the prose codes:
+    all of them are declared."""
     keys = [k for k in uop.get("responses", {}) if str(k).startswith("2")]
     if len(keys) != 1:
         raise GenError(f"{what}: expected exactly one 2xx response upstream, got {keys}")
     m = CODES_LINE_RE.search(uop.get("description") or "")
     if not m:
-        return str(keys[0])
+        return [str(keys[0])]
     line = m.group(1).strip()
     codes = sorted(set(re.findall(r"(?<![0-9.])([0-9]{3})(?![0-9])", line)))
     if codes != [str(keys[0])]:
@@ -777,11 +770,14 @@ def success_code(uop, notes, what, recorded=None):
             raise GenError(f"{what}: upstream `responses` declares {keys[0]} but its own description "
                            f"says 'Normal response codes: {line}' and no exception is recorded "
                            "in STATUS_CODE_EXCEPTIONS; refusing to choose")
+        union = sorted(set(codes) | {str(keys[0])})
+        if sorted(recorded[0]) != union:
+            raise GenError(f"{what}: recorded codes {sorted(recorded[0])} are not the union {union} of "
+                           f"upstream's key {keys[0]} and its prose '{line}'; refusing to emit")
         notes.append(f"{what}: upstream's structured `responses` key says {keys[0]}, its prose says "
-                     f"'{line}'; recorded {recorded[0]} (policy: follow upstream's prose); "
-                     f"evidence: {recorded[1]}")
-        return recorded[0]
-    return str(keys[0])
+                     f"'{line}'; declared BOTH ({', '.join(union)}); evidence: {recorded[1]}")
+        return union
+    return [str(keys[0])]
 
 
 # ------------------------------------------------------------------ generation
@@ -831,7 +827,8 @@ def build(spec, cfg):
         entry["security"] = [{"apiKey": []}]
 
         rsp_name = rsp_pick = None
-        code = success_code(uop, notes, what, STATUS_CODE_EXCEPTIONS.get((op["method"], op["path"])))
+        codes = success_code(uop, notes, what, STATUS_CODE_EXCEPTIONS.get((op["method"], op["path"])))
+        code = "/".join(codes)
         ok = [v for k, v in uop["responses"].items() if str(k).startswith("2")][0]
         if op["response"]:
             rsp_pick = pick_variant(schemas, ok, f"{what} response")
@@ -848,12 +845,13 @@ def build(spec, cfg):
             n, s = take_schema(spec, rsp_pick, None, rep, f"{what} response {code}", op["response"], cfg["envelope"], "response")
             _put(comp, sides, n, s, "response")
             picks.append((what, "response", rsp_pick, n))
-            entry["responses"] = {code: {"description": ok.get("description", "OK"),
-                                         "content": {"application/json": {
-                                             "schema": {"$ref": f"#/components/schemas/{n}"}}}}}
+            entry["responses"] = {c: {"description": ok.get("description", "OK"),
+                                      "content": {"application/json": {
+                                          "schema": {"$ref": f"#/components/schemas/{n}"}}}}
+                                  for c in codes}
             rep.microversion.append((what, "response", rsp_pick, _unselected(schemas, ok, rsp_pick)))
         else:
-            entry["responses"] = {code: {"description": ok.get("description", "OK")}}
+            entry["responses"] = {c: {"description": ok.get("description", "OK")} for c in codes}
         # every non-2xx response upstream declares is carried as written
         for k, v in uop["responses"].items():
             if not str(k).startswith("2"):
@@ -1014,7 +1012,7 @@ def render(spec, cfg):
     w(f"# T4 enums narrowed: {len(rep.enum)}\n")
     for where, p, a, b in rep.enum:
         w(f"#     {where} {p}: {a} -> {b} members\n")
-    w(f"# T5 success code: upstream contradicts itself; recorded per policy (follow upstream prose), evidence per entry: {len(notes)}\n")
+    w(f"# T5 success code: upstream contradicts itself; BOTH values declared (the union of its key and its prose), evidence per entry: {len(notes)}\n")
     for n in notes:
         w(f"#     {n}\n")
     w(f"# left as upstream wrote them -- oneOf/anyOf: {len(rep.remaining_union)}\n")
@@ -1312,12 +1310,14 @@ def self_test(spec_path):
         ops == ["DELETE /flavors/{id}", "GET /flavors/{id}", "POST /flavors"], str(ops))
     codes = {f"{m.upper()} {p}": sorted(c for c in o["responses"] if c.startswith("2")) for p, it in doc["paths"].items()
              for m, o in it.items() if m in SC.METHODS}
-    arm("14 success codes 200 / 200 / 202 = the recorded judgement (upstream `responses` says 201 / 200 / 204)",
-        codes == {"POST /flavors": ["200"], "GET /flavors/{id}": ["200"], "DELETE /flavors/{id}": ["202"]},
+    arm("14 success codes are the UNION of upstream's key and prose where they conflict: POST 200+201 "
+        "(key 201, prose 200), GET 200 (agree), DELETE 202+204 (key 204, prose 202)",
+        codes == {"POST /flavors": ["200", "201"], "GET /flavors/{id}": ["200"],
+                  "DELETE /flavors/{id}": ["202", "204"]},
         str(codes))
     syn = {"responses": {"201": {}}, "description": "no prose here"}
     arm("15 control: with no 'Normal response codes' prose the upstream key is kept (201)",
-        success_code(syn, [], "t") == "201")
+        success_code(syn, [], "t") == ["201"])
     syn2 = {"responses": {"201": {}}, "description": "Normal response codes: 200"}
     n2 = []
     arm("16 an UNRECORDED conflict refuses (no 'prefer prose' rule)",
@@ -1329,20 +1329,25 @@ def self_test(spec_path):
     arm("16d microversion numbers in the prose are not read as codes (2.100 / 2.101 ignored)",
         raises(lambda: success_code(mv, [], "t"), "200 (microversions 2.0 - 2.100), 202"))
     arm("16e control: a single prose code equal to the key is NOT a conflict",
-        success_code({"responses": {"201": {}}, "description": "Normal response codes: 201"}, [], "t") == "201")
-    arm("16b a RECORDED exception is used and its evidence is reported",
-        success_code(syn2, n2, "t", ("200", UNCONFIRMED)) == "200" and len(n2) == 1
-        and "evidence: unconfirmed" in n2[0])
-    arm("16f every recorded exception is (code, evidence) with a 3-digit code and non-empty evidence",
-        all(isinstance(v, tuple) and len(v) == 2 and re.fullmatch(r"[0-9]{3}", v[0]) and v[1].strip()
+        success_code({"responses": {"201": {}}, "description": "Normal response codes: 201"}, [], "t") == ["201"])
+    arm("16b a RECORDED exception declares BOTH codes (key 201 + prose 200) and its evidence is reported",
+        success_code(syn2, n2, "t", (("200", "201"), UNCONFIRMED)) == ["200", "201"] and len(n2) == 1
+        and "declared BOTH (200, 201)" in n2[0] and "evidence: unconfirmed" in n2[0])
+    arm("16h a recorded list that is NOT the union REFUSES (a single value is the old guess; a stray extra is invented)",
+        raises(lambda: success_code(syn2, [], "t", (("200",), UNCONFIRMED)), "not the union")
+        and raises(lambda: success_code(syn2, [], "t", (("200", "201", "202"), UNCONFIRMED)), "not the union"))
+    arm("16f every recorded exception is (codes, evidence): a sorted tuple of >= 2 distinct 3-digit codes "
+        "and an evidence text that says upstream contradicts itself, names both sources and says unconfirmed",
+        all(isinstance(v, tuple) and len(v) == 2 and isinstance(v[0], tuple) and len(v[0]) >= 2
+            and list(v[0]) == sorted(set(v[0])) and all(re.fullmatch(r"[0-9]{3}", c) for c in v[0])
+            and "contradicts itself" in v[1] and "`responses` key says" in v[1] and "its prose says" in v[1]
+            and "not measured against a live Nova" in v[1] and "policy" not in v[1]
             for v in STATUS_CODE_EXCEPTIONS.values()))
-    arm("16g no recorded DELETE is upstream's structured 204 (no oasgen warning would flag a drift to it), "
-        "and the recorded delete codes are exactly the ones reviewed",
-        all(v[0] != "204" for k, v in STATUS_CODE_EXCEPTIONS.items() if k[0] == "delete")
-        and {k[1]: v[0] for k, v in STATUS_CODE_EXCEPTIONS.items() if k[0] == "delete"} ==
-        {"/flavors/{id}": "202", "/os-keypairs/{name}": "202", "/os-aggregates/{id}": "200",
-         "/os-quota-sets/{tenant_id}": "202",
-         "/servers/{server_id}/os-volume_attachments/{volume_id}": "202"})
+    arm("16g the recorded delete codes are exactly the ones reviewed, each the union of key 204 and the prose",
+        {k[1]: v[0] for k, v in STATUS_CODE_EXCEPTIONS.items() if k[0] == "delete"} ==
+        {"/flavors/{id}": ("202", "204"), "/os-keypairs/{name}": ("202", "204"),
+         "/os-aggregates/{id}": ("200", "204"), "/os-quota-sets/{tenant_id}": ("202", "204"),
+         "/servers/{server_id}/os-volume_attachments/{volume_id}": ("202", "204")})
     # 6. unions / patterns / enums
     flat = yaml.safe_dump(doc)
     arm("17 no list-valued `type` survives in the output",
@@ -1448,17 +1453,18 @@ def self_test(spec_path):
         paths_ = build(sp, SERVER)[1]
         return sorted(c for c in paths_["/servers"]["post"]["responses"] if str(c).startswith("2"))
 
-    arm("22v POST /servers is generated at '202' (subject), and its evidence says corroborated",
-        server_post_code(spec) == ["202"]
-        and STATUS_CODE_EXCEPTIONS[("post", "/servers")][1].startswith("corroborated"), str(server_post_code(spec)))
+    arm("22v POST /servers declares BOTH 201 and 202 (subject); the 202 member is the one Nova returns",
+        server_post_code(spec) == ["201", "202"]
+        and "Nova returns 202 Accepted" in STATUS_CODE_EXCEPTIONS[("post", "/servers")][1],
+        str(server_post_code(spec)))
     _saved = STATUS_CODE_EXCEPTIONS[("post", "/servers")]
-    STATUS_CODE_EXCEPTIONS[("post", "/servers")] = ("201", "x")
+    STATUS_CODE_EXCEPTIONS[("post", "/servers")] = (("201", "202", "203"), "x")
     try:
-        mutated = server_post_code(spec)
+        mutated = raises(lambda: server_post_code(spec), "not the union")
     finally:
         STATUS_CODE_EXCEPTIONS[("post", "/servers")] = _saved
-    arm("22w control: changing the recorded entry to 201 IS visible to 22v's read (22v can fail)",
-        mutated == ["201"], str(mutated))
+    arm("22w control: a mutated recorded list IS visible to 22v's read (22v can fail)",
+        mutated, str(mutated))
     def server_req_props(sp):
         comp_ = build(sp, SERVER)[0]
         return set(comp_["ServerCreateRequest"]["properties"]["server"]["properties"])

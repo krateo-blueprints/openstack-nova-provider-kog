@@ -47,8 +47,8 @@
 #     PUT /os-quota-sets/{tenant_id} request quota_set.server_groups: type is integer
 # T4 enums narrowed: 1
 #     PUT /os-quota-sets/{tenant_id} request quota_set.force: 22 -> 2 members
-# T5 success code: upstream contradicts itself; recorded per policy (follow upstream prose), evidence per entry: 1
-#     DELETE /os-quota-sets/{tenant_id}: upstream's structured `responses` key says 204, its prose says '202'; recorded 202 (policy: follow upstream's prose); evidence: unconfirmed: not measured against a live Nova; upstream's 204 is the outlier
+# T5 success code: upstream contradicts itself; BOTH values declared (the union of its key and its prose), evidence per entry: 1
+#     DELETE /os-quota-sets/{tenant_id}: upstream's structured `responses` key says 204, its prose says '202'; declared BOTH (202, 204); evidence: upstream contradicts itself: its structured `responses` key says 204, its prose says 202; both are declared so neither reading strands a CR; unconfirmed: not measured against a live Nova
 # left as upstream wrote them -- oneOf/anyOf: 0
 # left as upstream wrote them -- untyped `{}` properties: 0
 # ---- WHAT UPSTREAM DECLARES THAT THIS ASSET DOES NOT CARRY, and why (each is one of seven reasons)
@@ -455,6 +455,8 @@ paths:
       operationId: resetQuota
       responses:
         '202':
+          description: Ok
+        '204':
           description: Ok
       security:
       - apiKey: []

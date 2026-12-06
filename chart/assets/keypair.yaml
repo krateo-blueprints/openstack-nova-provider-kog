@@ -17,9 +17,9 @@
 # T2b one-element tuples (prefixItems + maxItems 1) rewritten to `items`: 0
 # T3 patterns dropped: 0
 # T4 enums narrowed: 0
-# T5 success code: upstream contradicts itself; recorded per policy (follow upstream prose), evidence per entry: 2
-#     POST /os-keypairs: upstream's structured `responses` key says 201, its prose says '200, 201'; recorded 201 (policy: follow upstream's prose); evidence: unconfirmed: not measured against a live Nova; prose lists 200 and 201, the document had 201
-#     DELETE /os-keypairs/{name}: upstream's structured `responses` key says 204, its prose says '202, 204'; recorded 202 (policy: follow upstream's prose); evidence: unconfirmed: not measured against a live Nova; prose lists 202 and 204, the document had 202
+# T5 success code: upstream contradicts itself; BOTH values declared (the union of its key and its prose), evidence per entry: 2
+#     POST /os-keypairs: upstream's structured `responses` key says 201, its prose says '200, 201'; declared BOTH (200, 201); evidence: upstream contradicts itself: its structured `responses` key says 201, its prose says '200, 201'; both are declared so neither reading strands a CR; unconfirmed: not measured against a live Nova
+#     DELETE /os-keypairs/{name}: upstream's structured `responses` key says 204, its prose says '202, 204'; declared BOTH (202, 204); evidence: upstream contradicts itself: its structured `responses` key says 204, its prose says '202, 204'; both are declared so neither reading strands a CR; unconfirmed: not measured against a live Nova
 # left as upstream wrote them -- oneOf/anyOf: 0
 # left as upstream wrote them -- untyped `{}` properties: 0
 # ---- WHAT UPSTREAM DECLARES THAT THIS ASSET DOES NOT CARRY, and why (each is one of seven reasons)
@@ -35,11 +35,11 @@
 # 6 K8S-DIRECTION  validation keywords stripped from RESPONSE-derived schemas (kept on requests): 10
 #     a request `pattern`/bound/enum constrains what a client may send; in a CRD status it would constrain
 #     what the server may return, which neither Nova nor upstream intends (the meaning inverts).
-#     POST /os-keypairs response 201 : required=['keypair']
-#     POST /os-keypairs response 201 keypair: required=['fingerprint', 'name', 'public_key', 'user_id']
-#     POST /os-keypairs response 201 keypair.user_id: pattern='^[a-zA-Z0-9-]*$'
-#     POST /os-keypairs response 201 keypair.user_id: minLength=1
-#     POST /os-keypairs response 201 keypair.user_id: maxLength=255
+#     POST /os-keypairs response 200/201 : required=['keypair']
+#     POST /os-keypairs response 200/201 keypair: required=['fingerprint', 'name', 'public_key', 'user_id']
+#     POST /os-keypairs response 200/201 keypair.user_id: pattern='^[a-zA-Z0-9-]*$'
+#     POST /os-keypairs response 200/201 keypair.user_id: minLength=1
+#     POST /os-keypairs response 200/201 keypair.user_id: maxLength=255
 #     GET /os-keypairs/{name} response 200 : required=['keypair']
 #     GET /os-keypairs/{name} response 200 keypair: required=['created_at', 'deleted', 'deleted_at', 'fingerprint', 'id', 'name', 'public_key', 'updated_at', 'user_id']
 #     GET /os-keypairs/{name} response 200 keypair.user_id: pattern='^[a-zA-Z0-9-]*$'
@@ -245,6 +245,12 @@ paths:
               $ref: '#/components/schemas/KeypairCreateRequest'
         required: true
       responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KeypairCreateResponse'
+          description: Ok
         '201':
           content:
             application/json:
@@ -275,6 +281,8 @@ paths:
       operationId: deleteKeypair
       responses:
         '202':
+          description: Ok
+        '204':
           description: Ok
       security:
       - apiKey: []

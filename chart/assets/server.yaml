@@ -33,7 +33,7 @@
 #     POST /servers request server.imageRef: oneOf string|oneOf string -> string
 #     POST /servers request server.networks[].fixed_ip: oneOf string|oneOf string -> string
 #     POST /servers request server.networks[].port: null|string -> string
-#     POST /servers response 202 <root>: oneOf of 2 object shapes -> one object with properties reservation_id+server (exclusivity and per-branch `required` dropped)
+#     POST /servers response 201/202 <root>: oneOf of 2 object shapes -> one object with properties reservation_id+server (exclusivity and per-branch `required` dropped)
 #     PUT /servers/{id} response 200 server.accessIPv4: oneOf string|oneOf string -> string
 #     PUT /servers/{id} response 200 server.accessIPv6: oneOf string|oneOf string -> string
 #     PUT /servers/{id} response 200 server.addresses{}[].addr: oneOf string|oneOf string -> string
@@ -108,8 +108,8 @@
 #     POST /servers request server.config_drive: 22 -> 2 members
 #     GET /servers/{id} response 200 server.OS-EXT-STS:power_state: 7 -> 6 members
 #     GET /servers/{id} response 200 server.config_drive: 4 -> 3 members
-# T5 success code: upstream contradicts itself; recorded per policy (follow upstream prose), evidence per entry: 1
-#     POST /servers: upstream's structured `responses` key says 201, its prose says '202'; recorded 202 (policy: follow upstream's prose); evidence: corroborated: independent of upstream (oasgen warning fires one-to-one on this create only, five controls; Nova returns 202 Accepted); prose says 202
+# T5 success code: upstream contradicts itself; BOTH values declared (the union of its key and its prose), evidence per entry: 1
+#     POST /servers: upstream's structured `responses` key says 201, its prose says '202'; declared BOTH (201, 202); evidence: upstream contradicts itself: its structured `responses` key says 201, its prose says 202; both are declared so neither reading strands a CR; unconfirmed: not measured against a live Nova; independent signal for 202 only: oasgen's warning fired one-to-one on this create with 202 declared alone, five controls, and Nova returns 202 Accepted; not re-measured with both declared
 # left as upstream wrote them -- oneOf/anyOf: 2
 #     PUT /servers/{id} response 200 server.image: oneOf
 #     GET /servers/{id} response 200 server.image: oneOf
@@ -134,11 +134,11 @@
 # 6 K8S-DIRECTION  validation keywords stripped from RESPONSE-derived schemas (kept on requests): 46
 #     a request `pattern`/bound/enum constrains what a client may send; in a CRD status it would constrain
 #     what the server may return, which neither Nova nor upstream intends (the meaning inverts).
-#     POST /servers response 202 server: required=['OS-DCF:diskConfig', 'id', 'links', 'security_groups']
-#     POST /servers response 202 server.OS-DCF:diskConfig: enum=['AUTO', 'MANUAL']
-#     POST /servers response 202 server.links[]: required=['href', 'rel']
-#     POST /servers response 202 server.links[].rel: enum=['bookmark', 'self']
-#     POST /servers response 202 server.security_groups[]: required=['name']
+#     POST /servers response 201/202 server: required=['OS-DCF:diskConfig', 'id', 'links', 'security_groups']
+#     POST /servers response 201/202 server.OS-DCF:diskConfig: enum=['AUTO', 'MANUAL']
+#     POST /servers response 201/202 server.links[]: required=['href', 'rel']
+#     POST /servers response 201/202 server.links[].rel: enum=['bookmark', 'self']
+#     POST /servers response 201/202 server.security_groups[]: required=['name']
 #     PUT /servers/{id} response 200 : required=['server']
 #     PUT /servers/{id} response 200 server: required=['OS-DCF:diskConfig', 'accessIPv4', 'accessIPv6', 'addresses', 'created', 'flavor', 'hostId', 'id', 'image', 'links', 'metadata', 'name', 'status', 'tenant_id', 'updated', 'user_id']
 #     PUT /servers/{id} response 200 server.addresses{}[]: required=['addr', 'version']
@@ -1428,6 +1428,12 @@ paths:
               $ref: '#/components/schemas/ServerCreateRequest'
         required: true
       responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServerCreateResponse'
+          description: Ok
         '202':
           content:
             application/json:
