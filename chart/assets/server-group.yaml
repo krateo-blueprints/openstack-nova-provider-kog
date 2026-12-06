@@ -16,12 +16,12 @@
 # NULLABLE UPSTREAM, NARROWED, response side: 0
 # T2b one-element tuples (prefixItems + maxItems 1) rewritten to `items`: 3
 #     POST /os-server-groups request server_group.policies
-#     POST /os-server-groups response 200 server_group.policies
+#     POST /os-server-groups response 200/201 server_group.policies
 #     GET /os-server-groups/{id} response 200 server_group.policies
 # T3 patterns dropped: 0
 # T4 enums narrowed: 0
-# T5 success code: upstream contradicts itself; recorded per policy (follow upstream prose), evidence per entry: 1
-#     POST /os-server-groups: upstream's structured `responses` key says 201, its prose says '200'; recorded 200 (policy: follow upstream's prose); evidence: unconfirmed: not measured against a live Nova; prose says 200
+# T5 success code: upstream contradicts itself; BOTH values declared (the union of its key and its prose), evidence per entry: 1
+#     POST /os-server-groups: upstream's structured `responses` key says 201, its prose says '200'; declared BOTH (200, 201); evidence: upstream contradicts itself: its structured `responses` key says 201, its prose says 200; both are declared so neither reading strands a CR; unconfirmed: not measured against a live Nova
 # left as upstream wrote them -- oneOf/anyOf: 0
 # left as upstream wrote them -- untyped `{}` properties: 0
 # ---- WHAT UPSTREAM DECLARES THAT THIS ASSET DOES NOT CARRY, and why (each is one of seven reasons)
@@ -37,12 +37,12 @@
 # 6 K8S-DIRECTION  validation keywords stripped from RESPONSE-derived schemas (kept on requests): 12
 #     a request `pattern`/bound/enum constrains what a client may send; in a CRD status it would constrain
 #     what the server may return, which neither Nova nor upstream intends (the meaning inverts).
-#     POST /os-server-groups response 200 : required=['server_group']
-#     POST /os-server-groups response 200 server_group: required=['id', 'members', 'metadata', 'name', 'policies']
-#     POST /os-server-groups response 200 server_group.metadata: required=[]
-#     POST /os-server-groups response 200 server_group.policies: minItems=0
-#     POST /os-server-groups response 200 server_group.policies: maxItems=1
-#     POST /os-server-groups response 200 server_group.policies[]: enum=['affinity', 'anti-affinity']
+#     POST /os-server-groups response 200/201 : required=['server_group']
+#     POST /os-server-groups response 200/201 server_group: required=['id', 'members', 'metadata', 'name', 'policies']
+#     POST /os-server-groups response 200/201 server_group.metadata: required=[]
+#     POST /os-server-groups response 200/201 server_group.policies: minItems=0
+#     POST /os-server-groups response 200/201 server_group.policies: maxItems=1
+#     POST /os-server-groups response 200/201 server_group.policies[]: enum=['affinity', 'anti-affinity']
 #     GET /os-server-groups/{id} response 200 : required=['server_group']
 #     GET /os-server-groups/{id} response 200 server_group: required=['id', 'members', 'metadata', 'name', 'policies']
 #     GET /os-server-groups/{id} response 200 server_group.metadata: required=[]
@@ -272,6 +272,12 @@ paths:
         required: true
       responses:
         '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServerGroupCreateResponse'
+          description: Ok
+        '201':
           content:
             application/json:
               schema:

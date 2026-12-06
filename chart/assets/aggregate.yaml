@@ -12,9 +12,9 @@
 #    OR string; this CRD now REJECTS the string. OpenAPI 3.1 itself would have allowed the union.
 # T2 type unions collapsed to a single type: 15
 #     POST /os-aggregates request aggregate.availability_zone: oneOf null|string -> string
-#     POST /os-aggregates response 200 aggregate.availability_zone: null|string -> string
-#     POST /os-aggregates response 200 aggregate.deleted_at: null|string -> string
-#     POST /os-aggregates response 200 aggregate.updated_at: null|string -> string
+#     POST /os-aggregates response 200/201 aggregate.availability_zone: null|string -> string
+#     POST /os-aggregates response 200/201 aggregate.deleted_at: null|string -> string
+#     POST /os-aggregates response 200/201 aggregate.updated_at: null|string -> string
 #     PUT /os-aggregates/{id} request aggregate.availability_zone: oneOf null|string -> string
 #     PUT /os-aggregates/{id} response 200 aggregate.availability_zone: null|string -> string
 #     PUT /os-aggregates/{id} response 200 aggregate.deleted_at: null|string -> string
@@ -36,9 +36,9 @@
 #    `null` would be REFUSED (the server.image failure). None of these may be added to a
 #    RestDefinition's additionalStatusFields without handling the null first; one that is ALREADY
 #    listed there carries this risk today (check the rd-*.yaml for this asset).
-#     POST /os-aggregates response 200 aggregate.availability_zone
-#     POST /os-aggregates response 200 aggregate.deleted_at
-#     POST /os-aggregates response 200 aggregate.updated_at
+#     POST /os-aggregates response 200/201 aggregate.availability_zone
+#     POST /os-aggregates response 200/201 aggregate.deleted_at
+#     POST /os-aggregates response 200/201 aggregate.updated_at
 #     PUT /os-aggregates/{id} response 200 aggregate.availability_zone
 #     PUT /os-aggregates/{id} response 200 aggregate.deleted_at
 #     PUT /os-aggregates/{id} response 200 aggregate.hosts
@@ -52,9 +52,9 @@
 # T2b one-element tuples (prefixItems + maxItems 1) rewritten to `items`: 0
 # T3 patterns dropped: 0
 # T4 enums narrowed: 0
-# T5 success code: upstream contradicts itself; recorded per policy (follow upstream prose), evidence per entry: 2
-#     POST /os-aggregates: upstream's structured `responses` key says 201, its prose says '200'; recorded 200 (policy: follow upstream's prose); evidence: unconfirmed: not measured against a live Nova; prose says 200
-#     DELETE /os-aggregates/{id}: upstream's structured `responses` key says 204, its prose says '200'; recorded 200 (policy: follow upstream's prose); evidence: unconfirmed: not measured against a live Nova; prose says 200 (same line as all four aggregate operations; read as written, not a typo); upstream's 204 is the outlier
+# T5 success code: upstream contradicts itself; BOTH values declared (the union of its key and its prose), evidence per entry: 2
+#     POST /os-aggregates: upstream's structured `responses` key says 201, its prose says '200'; declared BOTH (200, 201); evidence: upstream contradicts itself: its structured `responses` key says 201, its prose says 200; both are declared so neither reading strands a CR; unconfirmed: not measured against a live Nova
+#     DELETE /os-aggregates/{id}: upstream's structured `responses` key says 204, its prose says '200'; declared BOTH (200, 204); evidence: upstream contradicts itself: its structured `responses` key says 204, its prose says 200; both are declared so neither reading strands a CR; unconfirmed: not measured against a live Nova; the prose line is identical on all four aggregate operations
 # left as upstream wrote them -- oneOf/anyOf: 1
 #     PUT /os-aggregates/{id} request aggregate: anyOf
 # left as upstream wrote them -- untyped `{}` properties: 0
@@ -73,8 +73,8 @@
 # 6 K8S-DIRECTION  validation keywords stripped from RESPONSE-derived schemas (kept on requests): 6
 #     a request `pattern`/bound/enum constrains what a client may send; in a CRD status it would constrain
 #     what the server may return, which neither Nova nor upstream intends (the meaning inverts).
-#     POST /os-aggregates response 200 : required=['aggregate']
-#     POST /os-aggregates response 200 aggregate: required=['availability_zone', 'created_at', 'deleted', 'deleted_at', 'id', 'name', 'updated_at']
+#     POST /os-aggregates response 200/201 : required=['aggregate']
+#     POST /os-aggregates response 200/201 aggregate: required=['availability_zone', 'created_at', 'deleted', 'deleted_at', 'id', 'name', 'updated_at']
 #     PUT /os-aggregates/{id} response 200 : required=['aggregate']
 #     PUT /os-aggregates/{id} response 200 aggregate: required=['availability_zone', 'created_at', 'deleted', 'deleted_at', 'hosts', 'id', 'metadata', 'name', 'updated_at']
 #     GET /os-aggregates/{id} response 200 : required=['aggregate']
@@ -447,6 +447,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/AggregateCreateResponse'
           description: Ok
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AggregateCreateResponse'
+          description: Ok
         '400':
           description: Error
         '409':
@@ -469,6 +475,8 @@ paths:
       operationId: deleteAggregate
       responses:
         '200':
+          description: Ok
+        '204':
           description: Ok
         '400':
           description: Error

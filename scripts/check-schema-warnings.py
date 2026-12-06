@@ -167,32 +167,33 @@ EXPECTED = {
     "nova-server": {
         'parameter "id" is omitted':
             "BY DESIGN, same mechanism, from status.server.id.",
-        "no suitable response schema found for action 'create'":
-            "THE ONE REAL DEFECT HERE. Nova answers POST /servers with "
-            "202, the generator defaulted to {200, 201} and nothing could "
-            "widen it. Fixed upstream as oasgen#805 (a verb's SuccessCodes "
-            "now reach the generator, UNIONed with the default rather than "
-            "replacing it, so declaring 202 cannot cost 200/201). "
-            "THIS ENTRY WILL NOT CLEAR ON ITS OWN AND MUST NOT BE WAITED "
-            "FOR: measured against 0.83.0-rc1, which carries #805, and the "
-            "warning is unchanged -- correctly, because the fix reads a "
-            "DECLARED successCodes and this chart declares none. The order "
-            "is: move the pin to a release carrying #805, declare "
-            "`successCodes: [202]` on the server create verb, and THEN this "
-            "entry clears and gets removed from here. Never declare it "
-            "first: at the 0.52.0 pin the field is present in the CRD and "
-            "honoured at runtime while the generator ignores it, which reads "
-            "as configured and is half-working. "
-            "CONFIRMED WORKING AND SHAPE-NEUTRAL, measured at 0.83.0-rc1 with "
-            "the declaration staged: this warning cleared, the other six did "
-            "not move, and the CRD fingerprint was identical. DIEGO'S "
-            "DECISION 2026-11-18: do NOT move the pin for this -- declare it "
-            "when the pin next moves for a reason with teeth. Nothing is "
-            "broken meanwhile; status comes from the `get` response, so what "
-            "is lost is one generator-side comparison. IF YOU ARE READING "
-            "THIS WHILE MOVING THE PIN, that is your cue: declare "
-            "`successCodes: [202]` on the server create verb and delete this "
-            "entry.",
+        # REMOVED by #374 (declare both success codes). The entry that stood here was "no suitable
+        # response schema found for action 'create'": Nova answers POST /servers 202, upstream's
+        # structured key says 201, and the generator's default {200, 201} could not see a 202-only
+        # document. The asset now declares BOTH (201, 202), so the generator finds the 201 response
+        # schema and the warning is GONE on both arms (smoke floor 0.54.1 and platform 0.98.0). It
+        # cleared for a DIFFERENT reason than this note used to predict (a declared `successCodes`
+        # on the verb, not done here): the 201 member is what the default looks for. CONSEQUENCE,
+        # stated rather than hidden: this warning was the one independent signal that 202 is what
+        # Nova returns (it fired one-to-one on this create with 202 declared alone). It can no
+        # longer fire on this create, so that corroboration is spent, not confirmed. Nothing
+        # measured here is against a live Nova (#375).
+        #
+        # THE OUTSTANDING ACTION DID NOT GO AWAY WITH THE WARNING, and it is recorded here
+        # because deleting the entry deleted the only place it was written down:
+        #   * `successCodes: [202]` on the server create verb is STILL UNDECLARED, and it is
+        #     still the real fix. The generator reads a DECLARED successCodes only from a
+        #     release carrying oasgen#805, which UNIONs it with the default rather than
+        #     replacing it, so declaring 202 cannot cost 200/201.
+        #   * ORDER MATTERS, and this has not changed: move the pin to a release carrying
+        #     #805 FIRST, then declare it. Declared first, at a pin that ignores it, the
+        #     field is present in the CRD and honoured at runtime while the generator
+        #     ignores it -- which READS AS CONFIGURED and is half-working.
+        #   * THE REPO OWNER'S DECISION, 2026-11-18, still stands: do NOT move the pin for
+        #     this alone. Declare it when the pin next moves for a reason with teeth.
+        # IF YOU ARE READING THIS WHILE MOVING THE OASGEN PIN, that is your cue: declare
+        # `successCodes: [202]` on the server create verb. Tracked as an issue so this does
+        # not depend on anyone reading a comment in a retired gate entry.
     },
     "nova-server-group": {
         'parameter "id" is omitted':

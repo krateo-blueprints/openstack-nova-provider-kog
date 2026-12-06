@@ -11,7 +11,7 @@
 #    OR string; this CRD now REJECTS the string. OpenAPI 3.1 itself would have allowed the union.
 # T2 type unions collapsed to a single type: 3
 #     POST /servers/{server_id}/os-volume_attachments request volumeAttachment.device: null|string -> string
-#     POST /servers/{server_id}/os-volume_attachments response 200 volumeAttachment.device: null|string -> string
+#     POST /servers/{server_id}/os-volume_attachments response 200/201/202 volumeAttachment.device: null|string -> string
 #     GET /servers/{server_id}/os-volume_attachments/{volume_id} response 200 volumeAttachment.device: null|string -> string
 # T2a per-field union JUDGEMENTS (UNION_PICK; not derived): 0
 # T2d oneOf/anyOf collapsed by branch type; keywords of the dropped branches: 0
@@ -23,18 +23,18 @@
 #    `null` would be REFUSED (the server.image failure). None of these may be added to a
 #    RestDefinition's additionalStatusFields without handling the null first; one that is ALREADY
 #    listed there carries this risk today (check the rd-*.yaml for this asset).
-#     POST /servers/{server_id}/os-volume_attachments response 200 volumeAttachment.device
+#     POST /servers/{server_id}/os-volume_attachments response 200/201/202 volumeAttachment.device
 #     GET /servers/{server_id}/os-volume_attachments/{volume_id} response 200 volumeAttachment.device
 # T2b one-element tuples (prefixItems + maxItems 1) rewritten to `items`: 0
 # T3 patterns dropped: 0
 # T4 enums narrowed: 0
-# T5 success code: upstream contradicts itself; recorded per policy (follow upstream prose), evidence per entry: 3
-#     POST /servers/{server_id}/os-volume_attachments: upstream's structured `responses` key says 201, its prose says '200 (microversions 2.0 - 2.100), 202 (microversion 2.101 - )'; recorded 200 (policy: follow upstream's prose); evidence: unconfirmed: not measured against a live Nova; upstream's own prose is microversion-qualified, 200 for 2.0-2.100 which contains 2.1 (the chart sends no microversion header); the structured key (201) stays contradicted
-#     PUT /servers/{server_id}/os-volume_attachments/{volume_id}: upstream's structured `responses` key says 200, its prose says '202'; recorded 202 (policy: follow upstream's prose); evidence: unconfirmed: not measured against a live Nova; prose says 202, upstream's structured key says 200
-#     DELETE /servers/{server_id}/os-volume_attachments/{volume_id}: upstream's structured `responses` key says 204, its prose says '202'; recorded 202 (policy: follow upstream's prose); evidence: unconfirmed: not measured against a live Nova; upstream's 204 is the outlier
+# T5 success code: upstream contradicts itself; BOTH values declared (the union of its key and its prose), evidence per entry: 3
+#     POST /servers/{server_id}/os-volume_attachments: upstream's structured `responses` key says 201, its prose says '200 (microversions 2.0 - 2.100), 202 (microversion 2.101 - )'; declared BOTH (200, 201, 202); evidence: upstream contradicts itself: its structured `responses` key says 201, its prose says '200 (microversions 2.0 - 2.100), 202 (microversion 2.101 - )'; both are declared so neither reading strands a CR; unconfirmed: not measured against a live Nova; the prose is microversion-qualified, the chart sends no microversion header, and 2.1 lies in the 200 range, so three codes are declared
+#     PUT /servers/{server_id}/os-volume_attachments/{volume_id}: upstream's structured `responses` key says 200, its prose says '202'; declared BOTH (200, 202); evidence: upstream contradicts itself: its structured `responses` key says 200, its prose says 202; both are declared so neither reading strands a CR; unconfirmed: not measured against a live Nova
+#     DELETE /servers/{server_id}/os-volume_attachments/{volume_id}: upstream's structured `responses` key says 204, its prose says '202'; declared BOTH (202, 204); evidence: upstream contradicts itself: its structured `responses` key says 204, its prose says 202; both are declared so neither reading strands a CR; unconfirmed: not measured against a live Nova
 # left as upstream wrote them -- oneOf/anyOf: 0
 # left as upstream wrote them -- untyped `{}` properties: 0
-# ---- WHAT UPSTREAM DECLARES THAT THIS ASSET DOES NOT CARRY, and why (each is one of seven reasons)
+# ---- WHAT UPSTREAM DECLARES THAT THIS ASSET DOES NOT CARRY, and why (each is one of eight reasons)
 # 1 K8S-UNION  type unions / their enums+patterns   2 K8S-RE2  non-RE2 patterns   (T2-T4 above)
 # 3 MICROVERSION  variants other than the one selected for 2.1:
 #     POST /servers/{server_id}/os-volume_attachments [request] picked ServersOs_Volume_AttachmentsCreate_20; not carried: ServersOs_Volume_AttachmentsCreate_249, ServersOs_Volume_AttachmentsCreate_279
@@ -44,13 +44,14 @@
 # 4 STATUS-CODE  upstream contradicts itself (T5 above)
 # 5 SCOPE  upstream declares 209 operations; this asset exposes 4. Other methods on the
 #     same paths, not exposed: GET /servers/{server_id}/os-volume_attachments
+# 8 NOT-WIRED  PUT /servers/{server_id}/os-volume_attachments/{volume_id}: carried but NOT WIRED: rd-volume-attachment.yaml declares create,get,delete and no `update`. The Observe addresses the attachment by spec.volumeAttachment.volumeId, the one field this PUT changes, so an edit makes Observe look for an object that does not exist, Nova answers 404, the controller takes the create path and a SECOND volume is attached instead of swapped (#391). The only safe identifier would be status.volumeAttachment.volumeId, and that fails too: rdc reports a create whose status write failed as success and promises the next observe will repopulate status, but an observe addressing by empty status is refused before the URI is built, and with no findby on any kind here nothing can re-find the object (#395). `device` is separately unappliable: no upstream PUT at 2.1 carries it
 # 7 SAFETY-EXCLUDE  declarable request fields deliberately NOT carried (billing/ownership safety, EXCLUDE_FIELDS): 0
 # 6 K8S-DIRECTION  validation keywords stripped from RESPONSE-derived schemas (kept on requests): 6
 #     a request `pattern`/bound/enum constrains what a client may send; in a CRD status it would constrain
 #     what the server may return, which neither Nova nor upstream intends (the meaning inverts).
-#     POST /servers/{server_id}/os-volume_attachments response 200 : required=['volumeAttachment']
-#     POST /servers/{server_id}/os-volume_attachments response 200 volumeAttachment: required=['id', 'serverId', 'volumeId']
-#     POST /servers/{server_id}/os-volume_attachments response 200 volumeAttachment.device: pattern='(^/dev/x{0,1}[a-z]{0,1}d{0,1})([a-z]+)[0-9]*$'
+#     POST /servers/{server_id}/os-volume_attachments response 200/201/202 : required=['volumeAttachment']
+#     POST /servers/{server_id}/os-volume_attachments response 200/201/202 volumeAttachment: required=['id', 'serverId', 'volumeId']
+#     POST /servers/{server_id}/os-volume_attachments response 200/201/202 volumeAttachment.device: pattern='(^/dev/x{0,1}[a-z]{0,1}d{0,1})([a-z]+)[0-9]*$'
 #     GET /servers/{server_id}/os-volume_attachments/{volume_id} response 200 : required=['volumeAttachment']
 #     GET /servers/{server_id}/os-volume_attachments/{volume_id} response 200 volumeAttachment: required=['id', 'serverId', 'volumeId']
 #     GET /servers/{server_id}/os-volume_attachments/{volume_id} response 200 volumeAttachment.device: pattern='(^/dev/x{0,1}[a-z]{0,1}d{0,1})([a-z]+)[0-9]*$'
@@ -252,6 +253,18 @@ paths:
               schema:
                 $ref: '#/components/schemas/VolumeAttachmentCreateResponse'
           description: Ok
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VolumeAttachmentCreateResponse'
+          description: Ok
+        '202':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VolumeAttachmentCreateResponse'
+          description: Ok
         '400':
           description: Error
         '403':
@@ -291,6 +304,8 @@ paths:
           type: string
       responses:
         '202':
+          description: Ok
+        '204':
           description: Ok
         '400':
           description: Error
@@ -373,6 +388,8 @@ paths:
               $ref: '#/components/schemas/VolumeAttachmentUpdateRequest'
         required: true
       responses:
+        '200':
+          description: Ok
         '202':
           description: Ok
         '400':

@@ -65,6 +65,19 @@ spec:
         requestFieldMapping:
           - inPath: id
             inCustomResource: status.server.id
+      # Upstream declares PUT /servers/{id} (name, accessIPv4, accessIPv6,
+      # OS-DCF:diskConfig, all optional; the 2.1 body). Every one of those four is
+      # also settable in the create spec, so without this verb an edit to any of
+      # them reached nothing. Same mapping as get/delete: the path id comes from
+      # the status the create response populated. No find-by verb on purpose: on
+      # oasgen 1.9.0 its query parameters are no longer auto-filled from
+      # same-named spec fields, and a loose match can adopt another tenant's object.
+      - action: update
+        method: PUT
+        path: /servers/{id}
+        requestFieldMapping:
+          - inPath: id
+            inCustomResource: status.server.id
       - action: delete
         method: DELETE
         path: /servers/{id}
