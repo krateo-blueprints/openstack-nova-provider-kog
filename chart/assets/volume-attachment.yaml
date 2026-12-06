@@ -14,9 +14,9 @@
 #     GET /servers/{server_id}/os-volume_attachments/{volume_id} response 200 volumeAttachment.device: null|string -> string
 # T3 patterns dropped: 0
 # T4 enums narrowed: 0
-# T5 success code: upstream contradicts itself; recorded JUDGEMENT, UNVERIFIED: 2
-#     POST /servers/{server_id}/os-volume_attachments: upstream's structured `responses` key says 201, its prose says '200 (microversions 2.0 - 2.100), 202 (microversion 2.101 - )'; JUDGEMENT: 200 (UNVERIFIED against a live Nova)
-#     DELETE /servers/{server_id}/os-volume_attachments/{volume_id}: upstream's structured `responses` key says 204, its prose says '202'; JUDGEMENT: 202 (UNVERIFIED against a live Nova)
+# T5 success code: upstream contradicts itself; recorded per policy (follow upstream prose), evidence per entry: 2
+#     POST /servers/{server_id}/os-volume_attachments: upstream's structured `responses` key says 201, its prose says '200 (microversions 2.0 - 2.100), 202 (microversion 2.101 - )'; recorded 200 (policy: follow upstream's prose); evidence: unconfirmed: not measured against a live Nova; upstream's own prose is microversion-qualified, 200 for 2.0-2.100 which contains 2.1 (the chart sends no microversion header); the structured key (201) stays contradicted
+#     DELETE /servers/{server_id}/os-volume_attachments/{volume_id}: upstream's structured `responses` key says 204, its prose says '202'; recorded 202 (policy: follow upstream's prose); evidence: unconfirmed: not measured against a live Nova; upstream's 204 is the outlier
 # left as upstream wrote them -- oneOf/anyOf: 0
 # left as upstream wrote them -- untyped `{}` properties: 0
 # ---- WHAT UPSTREAM DECLARES THAT THIS ASSET DOES NOT CARRY, and why (each is one of six reasons)
