@@ -4,11 +4,13 @@
 # variant: greatest `_2<minor>` <= 2.1 among the schemas each operation offers
 #   POST /servers [request] ServersCreate_21 -> ServerCreateRequest
 #   POST /servers [response] ServersCreateResponse -> ServerCreateResponse
+#   PUT /servers/{id} [request] ServerUpdate_21 -> ServerUpdateRequest
+#   PUT /servers/{id} [response] ServerUpdateResponse_20 -> ServerUpdateResponse
 #   GET /servers/{id} [response] ServerShowResponse_20 -> ServerShowResponse
 # T2 reason: a CRD field cannot be multi-typed (Kubernetes structural schemas forbid a union
 #    `type`; believed, crdgen says so at v0.6.0). Consequence: upstream accepts e.g. `ram` as integer
 #    OR string; this CRD now REJECTS the string. OpenAPI 3.1 itself would have allowed the union.
-# T2 type unions collapsed to a single type: 37
+# T2 type unions collapsed to a single type: 42
 #     POST /servers request OS-SCH-HNT:scheduler_hints.build_near_host_ip: oneOf string|oneOf string -> string
 #     POST /servers request OS-SCH-HNT:scheduler_hints.different_cell: array|string -> array
 #     POST /servers request OS-SCH-HNT:scheduler_hints.different_host: oneOf array|oneOf string -> array
@@ -32,6 +34,11 @@
 #     POST /servers request server.networks[].fixed_ip: oneOf string|oneOf string -> string
 #     POST /servers request server.networks[].port: null|string -> string
 #     POST /servers response 202 <root>: oneOf of 2 object shapes -> one object with properties reservation_id+server (exclusivity and per-branch `required` dropped)
+#     PUT /servers/{id} response 200 server.accessIPv4: oneOf string|oneOf string -> string
+#     PUT /servers/{id} response 200 server.accessIPv6: oneOf string|oneOf string -> string
+#     PUT /servers/{id} response 200 server.addresses{}[].addr: oneOf string|oneOf string -> string
+#     PUT /servers/{id} response 200 server.name: null|string -> string
+#     PUT /servers/{id} response 200 server.progress: null|number -> number
 #     GET /servers/{id} response 200 server.OS-EXT-SRV-ATTR:host: null|string -> string
 #     GET /servers/{id} response 200 server.OS-EXT-SRV-ATTR:hypervisor_hostname: null|string -> string
 #     GET /servers/{id} response 200 server.OS-EXT-STS:power_state: integer|null -> integer
@@ -48,7 +55,7 @@
 #     GET /servers/{id} response 200 server.progress: null|number -> number
 # T2a per-field union JUDGEMENTS (UNION_PICK; not derived): 1
 #     POST /servers request server.flavorRef: string -- a flavor id is a string (UUID or '1'); integer-only would exclude non-numeric ids
-# T2d oneOf/anyOf collapsed by branch type; keywords of the dropped branches: 11
+# T2d oneOf/anyOf collapsed by branch type; keywords of the dropped branches: 14
 #     POST /servers request OS-SCH-HNT:scheduler_hints.build_near_host_ip: oneOf; dropped format
 #     POST /servers request OS-SCH-HNT:scheduler_hints.different_host: oneOf; dropped format, type
 #     POST /servers request OS-SCH-HNT:scheduler_hints.group: oneOf; dropped format, type
@@ -57,21 +64,28 @@
 #     POST /servers request os:scheduler_hints.group: oneOf; dropped format, type
 #     POST /servers request server.imageRef: oneOf; dropped format, maxLength
 #     POST /servers request server.networks[].fixed_ip: oneOf; dropped format
+#     PUT /servers/{id} response 200 server.accessIPv4: oneOf; dropped const, format
+#     PUT /servers/{id} response 200 server.accessIPv6: oneOf; dropped const, format
+#     PUT /servers/{id} response 200 server.addresses{}[].addr: oneOf; dropped format
 #     GET /servers/{id} response 200 server.accessIPv4: oneOf; dropped const, format
 #     GET /servers/{id} response 200 server.accessIPv6: oneOf; dropped const, format
 #     GET /servers/{id} response 200 server.addresses{}[].addr: oneOf; dropped format
-# T2e patternProperties (one key regex, no `properties`) -> additionalProperties; the KEY regex is lost: 3
+# T2e patternProperties (one key regex, no `properties`) -> additionalProperties; the KEY regex is lost: 5
 #     POST /servers request server.metadata: ^[a-zA-Z0-9-_:. ]{1,255}$
+#     PUT /servers/{id} response 200 server.addresses: ^.+$
+#     PUT /servers/{id} response 200 server.metadata: ^.+$
 #     GET /servers/{id} response 200 server.addresses: ^.*$
 #     GET /servers/{id} response 200 server.metadata: ^.+$
 # T2f request-side null KEPT as `nullable: true` (NULLABLE_KEEP): 1
 #     POST /servers request server.block_device_mapping_v2[].boot_index: Nova accepts null for legacy-API compatibility (its own NOTE); -1 means 'never boot from it'
-# NULLABLE UPSTREAM, NARROWED, response side: 11
+# NULLABLE UPSTREAM, NARROWED, response side: 13
 #    Upstream allows `null` here and Nova does return it (e.g. an unset availability_zone, an
 #    undeleted aggregate's deleted_at). The schema now says a non-null type, so a status write of
 #    `null` would be REFUSED (the server.image failure). None of these may be added to a
 #    RestDefinition's additionalStatusFields without handling the null first; one that is ALREADY
 #    listed there carries this risk today (check the rd-*.yaml for this asset).
+#     PUT /servers/{id} response 200 server.name
+#     PUT /servers/{id} response 200 server.progress
 #     GET /servers/{id} response 200 server.OS-EXT-SRV-ATTR:host
 #     GET /servers/{id} response 200 server.OS-EXT-SRV-ATTR:hypervisor_hostname
 #     GET /servers/{id} response 200 server.OS-EXT-STS:power_state
@@ -96,7 +110,8 @@
 #     GET /servers/{id} response 200 server.config_drive: 4 -> 3 members
 # T5 success code: upstream contradicts itself; recorded per policy (follow upstream prose), evidence per entry: 1
 #     POST /servers: upstream's structured `responses` key says 201, its prose says '202'; recorded 202 (policy: follow upstream's prose); evidence: corroborated: independent of upstream (oasgen warning fires one-to-one on this create only, five controls; Nova returns 202 Accepted); prose says 202
-# left as upstream wrote them -- oneOf/anyOf: 1
+# left as upstream wrote them -- oneOf/anyOf: 2
+#     PUT /servers/{id} response 200 server.image: oneOf
 #     GET /servers/{id} response 200 server.image: oneOf
 # left as upstream wrote them -- untyped `{}` properties: 2
 #     POST /servers request server.block_device_mapping[].no_device
@@ -106,15 +121,17 @@
 # 3 MICROVERSION  variants other than the one selected for 2.1:
 #     POST /servers [request] picked ServersCreate_21; not carried: ServersCreate_20, ServersCreate_219, ServersCreate_232, ServersCreate_233, ServersCreate_237, ServersCreate_242, ServersCreate_252, ServersCreate_257, ServersCreate_263, ServersCreate_267, ServersCreate_274, ServersCreate_290, ServersCreate_294
 #     POST /servers [response] picked ServersCreateResponse; not carried: -
+#     PUT /servers/{id} [request] picked ServerUpdate_21; not carried: ServerUpdate_20, ServerUpdate_2104, ServerUpdate_219, ServerUpdate_290, ServerUpdate_294
+#     PUT /servers/{id} [response] picked ServerUpdateResponse_20; not carried: ServerUpdateResponse_2100, ServerUpdateResponse_219, ServerUpdateResponse_226, ServerUpdateResponse_247, ServerUpdateResponse_263, ServerUpdateResponse_271, ServerUpdateResponse_273, ServerUpdateResponse_275, ServerUpdateResponse_29, ServerUpdateResponse_296, ServerUpdateResponse_298
 #     GET /servers/{id} [response] picked ServerShowResponse_20; not carried: ServerShowResponse_2100, ServerShowResponse_216, ServerShowResponse_219, ServerShowResponse_226, ServerShowResponse_23, ServerShowResponse_247, ServerShowResponse_263, ServerShowResponse_269, ServerShowResponse_271, ServerShowResponse_273, ServerShowResponse_29, ServerShowResponse_290, ServerShowResponse_296, ServerShowResponse_298
 # 4 STATUS-CODE  upstream contradicts itself (T5 above)
-# 5 SCOPE  upstream declares 209 operations; this asset exposes 3. Other methods on the
-#     same paths, not exposed: GET /servers, PUT /servers/{id}
+# 5 SCOPE  upstream declares 209 operations; this asset exposes 4. Other methods on the
+#     same paths, not exposed: GET /servers
 # 7 SAFETY-EXCLUDE  declarable request fields deliberately NOT carried (billing/ownership safety, EXCLUDE_FIELDS): 3
 #     POST /servers request server.return_reservation_id: true makes Nova return {reservation_id} instead of {server}: no server.id/name in the response, no identifier recorded, the CR is stranded while the server is built and billed. With this field unsettable, the create response's `reservation_id` branch (merged into one object by T2) is UNREACHABLE by construction: Nova returns it only when asked
 #     POST /servers request server.min_count: with max_count it builds several servers; the CR manages exactly one and the rest are invisible
 #     POST /servers request server.max_count: max_count: 3 builds three servers and returns one; the other two are invisible to Krateo and billed
-# 6 K8S-DIRECTION  validation keywords stripped from RESPONSE-derived schemas (kept on requests): 28
+# 6 K8S-DIRECTION  validation keywords stripped from RESPONSE-derived schemas (kept on requests): 46
 #     a request `pattern`/bound/enum constrains what a client may send; in a CRD status it would constrain
 #     what the server may return, which neither Nova nor upstream intends (the meaning inverts).
 #     POST /servers response 202 server: required=['OS-DCF:diskConfig', 'id', 'links', 'security_groups']
@@ -122,6 +139,24 @@
 #     POST /servers response 202 server.links[]: required=['href', 'rel']
 #     POST /servers response 202 server.links[].rel: enum=['bookmark', 'self']
 #     POST /servers response 202 server.security_groups[]: required=['name']
+#     PUT /servers/{id} response 200 : required=['server']
+#     PUT /servers/{id} response 200 server: required=['OS-DCF:diskConfig', 'accessIPv4', 'accessIPv6', 'addresses', 'created', 'flavor', 'hostId', 'id', 'image', 'links', 'metadata', 'name', 'status', 'tenant_id', 'updated', 'user_id']
+#     PUT /servers/{id} response 200 server.addresses{}[]: required=['addr', 'version']
+#     PUT /servers/{id} response 200 server.addresses{}[].version: enum=[4, 6]
+#     PUT /servers/{id} response 200 server.fault: required=['code', 'created', 'message']
+#     PUT /servers/{id} response 200 server.flavor.links[]: required=['href', 'rel']
+#     PUT /servers/{id} response 200 server.flavor.links[].rel: enum=['bookmark', 'self']
+#     PUT /servers/{id} response 200 server.image|oneOf0.links[]: required=['href', 'rel']
+#     PUT /servers/{id} response 200 server.image|oneOf0.links[].rel: enum=['bookmark', 'self']
+#     PUT /servers/{id} response 200 server.links[]: required=['href', 'rel']
+#     PUT /servers/{id} response 200 server.links[].rel: enum=['bookmark', 'self']
+#     PUT /servers/{id} response 200 server.status: enum=['ACTIVE', 'BUILD', 'DELETED', 'ERROR', 'HARD_REBOOT', 'MIGRATING', 'PASSWORD', 'PAUSED', 'REBOOT', 'REBUILD', 'RESCUE', 'RESIZE', 'REVERT_RESIZE', 'SHELVED', 'SHELVED_OFFLOADED', 'SHUTOFF', 'SOFT_DELETED', 'SUSPENDED', 'UNKNOWN', 'VERIFY_RESIZE']
+#     PUT /servers/{id} response 200 server.tenant_id: pattern='^[a-zA-Z0-9-]*$'
+#     PUT /servers/{id} response 200 server.tenant_id: minLength=1
+#     PUT /servers/{id} response 200 server.tenant_id: maxLength=255
+#     PUT /servers/{id} response 200 server.user_id: pattern='^[a-zA-Z0-9-]*$'
+#     PUT /servers/{id} response 200 server.user_id: minLength=1
+#     PUT /servers/{id} response 200 server.user_id: maxLength=255
 #     GET /servers/{id} response 200 : required=['server']
 #     GET /servers/{id} response 200 server: required=['OS-DCF:diskConfig', 'OS-EXT-AZ:availability_zone', 'OS-EXT-STS:power_state', 'OS-EXT-STS:task_state', 'OS-EXT-STS:vm_state', 'OS-SRV-USG:launched_at', 'OS-SRV-USG:terminated_at', 'accessIPv4', 'accessIPv6', 'addresses', 'config_drive', 'created', 'flavor', 'hostId', 'id', 'image', 'key_name', 'links', 'metadata', 'name', 'os-extended-volumes:volumes_attached', 'status', 'tenant_id', 'updated', 'user_id']
 #     GET /servers/{id} response 200 server.OS-EXT-STS:power_state: enum=[0, 1, 3, 4, 6, 7]
@@ -148,7 +183,7 @@
 # FORMAT accounting (every `format` carried; none is claimed to be enforced):
 #   A numeric, emitted by oasgen, SHAPES the CRD: none
 #   B measured INERT end to end (uuid: no `format=` on any field derived from our document in the guard fingerprint at 0.54.1 and 0.98.0; oasgen's own scaffolding does carry format, so the guard prints it): uuid x14
-#   C carried but UNMEASURED; oasgen emits no non-numeric format per its source at main, unmeasured at the floor, the shape guard on this asset's PR shows any that does: base64 x2, date-time x5, ipv4 x1, ipv6 x1, name x6, uri x3
+#   C carried but UNMEASURED; oasgen emits no non-numeric format per its source at main, unmeasured at the floor, the shape guard on this asset's PR shows any that does: base64 x2, date-time x8, ipv4 x2, ipv6 x2, name x7, uri x5
 #   In our pipeline a request `pattern`/bound/enum reaches the CRD (admission validation); a `format` does not (documentation).
 # unexplained drops: 0 (generation refuses on any; see audit_drops)
 # DESCRIPTION NOTES appended where upstream's prose documents values its surviving enum excludes: 0
@@ -1076,6 +1111,273 @@ components:
       x-openstack:
         max-ver: '2.2'
         min-ver: '2.0'
+    ServerUpdateRequest:
+      additionalProperties: false
+      properties:
+        server:
+          additionalProperties: false
+          description: A `server` object.
+          properties:
+            OS-DCF:diskConfig:
+              description: |-
+                Controls how the API partitions the disk when you create, rebuild, or resize servers.
+                A server inherits the `OS-DCF:diskConfig` value from the image from which it
+                was created, and an image inherits the `OS-DCF:diskConfig` value from the server
+                from which it was created. To override the inherited setting, you can include
+                this attribute in the request body of a server create, rebuild, or resize request. If
+                the `OS-DCF:diskConfig` value for an image is `MANUAL`, you cannot create
+                a server from that image and set its `OS-DCF:diskConfig` value to `AUTO`.
+                A valid value is:
+
+                * `AUTO`. The API builds the server with a single partition the size of the
+                  target flavor disk. The API automatically adjusts the file system to fit the
+                  entire partition.
+                * `MANUAL`. The API builds the server by using whatever partition scheme and
+                  file system is in the source image. If the target flavor disk is larger, the API
+                  does not partition the remaining disk space.
+              enum:
+              - AUTO
+              - MANUAL
+              type: string
+            accessIPv4:
+              description: IPv4 address that should be used to access this server.
+              format: ipv4
+              type: string
+            accessIPv6:
+              description: IPv6 address that should be used to access this server.
+              format: ipv6
+              type: string
+            name:
+              description: The server name.
+              format: name
+              maxLength: 255
+              minLength: 1
+              type: string
+          type: object
+      required:
+      - server
+      type: object
+      x-openstack:
+        max-ver: '2.18'
+        min-ver: '2.1'
+    ServerUpdateResponse:
+      additionalProperties: false
+      properties:
+        server:
+          additionalProperties: false
+          description: A `server` object.
+          properties:
+            OS-DCF:diskConfig:
+              description: |-
+                Disk configuration. The value is either:
+
+                * `AUTO`. The API builds the server with a single partition the size of
+                  the target flavor disk. The API automatically adjusts the file system to
+                  fit the entire partition.
+                * `MANUAL`. The API builds the server by using the partition scheme and
+                  file system that is in the source image. If the target flavor disk is
+                  larger, The API does not partition the remaining disk space.
+              type: string
+            accessIPv4:
+              description: |-
+                IPv4 address that should be used to access this server. May be
+                automatically set by the provider.
+              type: string
+            accessIPv6:
+              description: |-
+                IPv6 address that should be used to access this server. May be
+                automatically set by the provider.
+              type: string
+            addresses:
+              additionalProperties:
+                items:
+                  additionalProperties: false
+                  properties:
+                    addr:
+                      type: string
+                    version:
+                      type: number
+                  type: object
+                type: array
+              description: |-
+                The addresses for the server. Servers with status `BUILD` hide their
+                addresses information.
+                This view is not updated immediately.
+                Please consult with OpenStack Networking API for up-to-date information.
+              type: object
+            created:
+              description: |-
+                The date and time when the resource was created. The date and time
+                stamp format is [ISO 8601](https://en.wikipedia.org/wiki/ISO_8601)
+
+                ```
+                CCYY-MM-DDThh:mm:ss±hh:mm
+                ```
+
+                For example, `2015-08-27T09:49:58-05:00`. The `±hh:mm`
+                value, if included, is the time zone as an offset from UTC. In
+                the previous example, the offset value is `-05:00`.
+              format: date-time
+              type: string
+            fault:
+              additionalProperties: false
+              description: |-
+                A fault object. Only displayed when the server status is `ERROR` or
+                `DELETED` and a fault occurred.
+              properties:
+                code:
+                  description: The error response code.
+                  type: integer
+                created:
+                  description: |-
+                    The date and time when the exception was raised. The date and time
+                    stamp format is [ISO 8601](https://en.wikipedia.org/wiki/ISO_8601)
+
+                    ```
+                    CCYY-MM-DDThh:mm:ss±hh:mm
+                    ```
+
+                    For example, `2015-08-27T09:49:58-05:00`. The `±hh:mm`
+                    value, if included, is the time zone as an offset from UTC. In
+                    the previous example, the offset value is `-05:00`.
+                  format: date-time
+                  type: string
+                details:
+                  description: |-
+                    The stack trace. It is available if the response code is not 500 or
+                    you have the administrator privilege
+                  type: string
+                message:
+                  description: The error message.
+                  type: string
+              type: object
+            flavor:
+              additionalProperties: false
+              description: |-
+                Before microversion 2.47 this contains the ID and links for the flavor
+                used to boot the server instance. This can be an empty object in case
+                flavor information is no longer present in the system.
+
+                As of microversion 2.47 this contains a subset of the actual flavor
+                information used to create the server instance, represented as a nested
+                dictionary.
+              properties:
+                id:
+                  description: The UUID of the server.
+                  type: string
+                links:
+                  description: |-
+                    Links to the resources in question. See [API Guide / Links and
+                    References](https://docs.openstack.org/api-guide/compute/links_and_references.html)
+                    for more info.
+                  items:
+                    additionalProperties: false
+                    properties:
+                      href:
+                        format: uri
+                        type: string
+                      rel:
+                        type: string
+                    type: object
+                  type: array
+              type: object
+            hostId:
+              description: |-
+                An ID string representing the host. This is a hashed value so will not actually look like
+                a hostname, and is hashed with data from the project_id, so the same physical host as seen
+                by two different project_ids, will be different. It is useful when within the same project you
+                need to determine if two instances are on the same or different physical hosts for the
+                purposes of availability or performance.
+              type: string
+            id:
+              type: string
+            image:
+              description: |-
+                The UUID and links for the image for your server instance. The `image` object
+                will be an empty string when you boot the server from a volume.
+              oneOf:
+              - additionalProperties: false
+                properties:
+                  id:
+                    format: uuid
+                    type: string
+                  links:
+                    description: |-
+                      Links to the resources in question. See [API Guide / Links and
+                      References](https://docs.openstack.org/api-guide/compute/links_and_references.html)
+                      for more info.
+                    items:
+                      additionalProperties: false
+                      properties:
+                        href:
+                          format: uri
+                          type: string
+                        rel:
+                          type: string
+                      type: object
+                    type: array
+                type: object
+              - const: ''
+                type: string
+            links:
+              description: |-
+                Links to the resources in question. See [API Guide / Links and
+                References](https://docs.openstack.org/api-guide/compute/links_and_references.html)
+                for more info.
+              items:
+                additionalProperties: false
+                properties:
+                  href:
+                    format: uri
+                    type: string
+                  rel:
+                    type: string
+                type: object
+              type: array
+            metadata:
+              additionalProperties:
+                type: string
+              description: |-
+                A dictionary of metadata key-and-value pairs, which is maintained for backward
+                compatibility.
+              type: object
+            name:
+              description: The server name.
+              type: string
+            progress:
+              description: |-
+                A percentage value of the operation progress.
+                This parameter only appears when the server status is `ACTIVE`,
+                `BUILD`, `REBUILD`, `RESIZE`, `VERIFY_RESIZE` or `MIGRATING`.
+              type: number
+            status:
+              description: The server status.
+              type: string
+            tenant_id:
+              description: The UUID of the tenant in a multi-tenancy cloud.
+              type: string
+            updated:
+              description: |-
+                The date and time when the resource was updated. The date and time
+                stamp format is [ISO 8601](https://en.wikipedia.org/wiki/ISO_8601)
+
+                ```
+                CCYY-MM-DDThh:mm:ss±hh:mm
+                ```
+
+                For example, `2015-08-27T09:49:58-05:00`. The `±hh:mm`
+                value, if included, is the time zone as an offset from UTC. In
+                the previous example, the offset value is `-05:00`.
+              format: date-time
+              type: string
+            user_id:
+              description: The user ID of the user who owns the server.
+              type: string
+          type: object
+      type: object
+      x-openstack:
+        max-ver: '2.8'
+        min-ver: '2.0'
 security:
   - apiKey: []
 paths:
@@ -1223,3 +1525,36 @@ paths:
       required: true
       schema:
         type: string
+    put:
+      description: |-
+        Updates the editable attributes of an existing server.
+
+        Normal response codes: 200
+
+        Error response codes: badRequest(400), unauthorized(401),
+        forbidden(403), itemNotFound(404), conflict(409)
+      operationId: updateServer
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ServerUpdateRequest'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServerUpdateResponse'
+          description: Ok
+        '404':
+          description: Error
+        '409':
+          description: Error
+      security:
+      - apiKey: []
+      summary: Update Server
+      tags:
+      - servers
+      x-openstack:
+        min-ver: '2.0'
