@@ -1176,7 +1176,13 @@ def self_test():
             real = None
     t("the REAL chart asset parsed", True, isinstance(real, dict))
     if isinstance(real, dict):
-        t("the REAL chart asset: create declares no 202 and delete declares one", (False, True), (
+        # CHANGED BY #374 (declare both success codes): upstream's prose for this create is
+        # "200 (2.0-2.100), 202 (2.101-)" and its key says 201, so the asset now declares 200, 201
+        # AND 202. That is branch B of precheck: a declared 202 is a success with no body, so this
+        # arm's subject (a create answered 202 and left unresolved) cannot be produced from the real
+        # chart asset any more, and `precheck` VOIDs on it. This pins that fact instead of hiding it;
+        # running the arm again needs an owner decision (a two-code declaration here, or an overlay).
+        t("the REAL chart asset: create declares 202 (both codes, #374) and delete declares one", (True, True), (
             declares_202(declared_codes(real, "POST", "/servers/{server_id}/os-volume_attachments")),
             declares_202(declared_codes(real, "DELETE", "/servers/{server_id}/os-volume_attachments/{volume_id}"))))
 

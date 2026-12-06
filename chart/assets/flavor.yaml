@@ -33,15 +33,15 @@
 #     POST /flavors request flavor.vcpus: type is integer
 # T4 enums narrowed: 1
 #     POST /flavors request flavor.os-flavor-access:is_public: 22 -> 2 members
-# T5 success code: upstream contradicts itself; recorded per policy (follow upstream prose), evidence per entry: 2
-#     POST /flavors: upstream's structured `responses` key says 201, its prose says '200'; recorded 200 (policy: follow upstream's prose); evidence: unconfirmed: not measured against a live Nova; prose says 200
-#     DELETE /flavors/{id}: upstream's structured `responses` key says 204, its prose says '202'; recorded 202 (policy: follow upstream's prose); evidence: unconfirmed: not measured against a live Nova; upstream's 204 is the outlier
+# T5 success code: upstream contradicts itself; BOTH values declared (the union of its key and its prose), evidence per entry: 2
+#     POST /flavors: upstream's structured `responses` key says 201, its prose says '200'; declared BOTH (200, 201); evidence: upstream contradicts itself: its structured `responses` key says 201, its prose says 200; both are declared so neither reading strands a CR; unconfirmed: not measured against a live Nova
+#     DELETE /flavors/{id}: upstream's structured `responses` key says 204, its prose says '202'; declared BOTH (202, 204); evidence: upstream contradicts itself: its structured `responses` key says 204, its prose says 202; both are declared so neither reading strands a CR; unconfirmed: not measured against a live Nova
 # left as upstream wrote them -- oneOf/anyOf: 2
-#     POST /flavors response 200 flavor.swap: anyOf
+#     POST /flavors response 200/201 flavor.swap: anyOf
 #     GET /flavors/{id} response 200 flavor.swap: anyOf
 # left as upstream wrote them -- untyped `{}` properties: 4
-#     POST /flavors response 200 flavor.os-flavor-access:is_public
-#     POST /flavors response 200 flavor.rxtx_factor
+#     POST /flavors response 200/201 flavor.os-flavor-access:is_public
+#     POST /flavors response 200/201 flavor.rxtx_factor
 #     GET /flavors/{id} response 200 flavor.os-flavor-access:is_public
 #     GET /flavors/{id} response 200 flavor.rxtx_factor
 # ---- WHAT UPSTREAM DECLARES THAT THIS ASSET DOES NOT CARRY, and why (each is one of seven reasons)
@@ -57,9 +57,9 @@
 # 6 K8S-DIRECTION  validation keywords stripped from RESPONSE-derived schemas (kept on requests): 6
 #     a request `pattern`/bound/enum constrains what a client may send; in a CRD status it would constrain
 #     what the server may return, which neither Nova nor upstream intends (the meaning inverts).
-#     POST /flavors response 200 : required=['flavor']
-#     POST /flavors response 200 flavor: required=['OS-FLV-DISABLED:disabled', 'OS-FLV-EXT-DATA:ephemeral', 'disk', 'id', 'links', 'name', 'os-flavor-access:is_public', 'ram', 'rxtx_factor', 'swap', 'vcpus']
-#     POST /flavors response 200 flavor.links[]: required=['href', 'rel']
+#     POST /flavors response 200/201 : required=['flavor']
+#     POST /flavors response 200/201 flavor: required=['OS-FLV-DISABLED:disabled', 'OS-FLV-EXT-DATA:ephemeral', 'disk', 'id', 'links', 'name', 'os-flavor-access:is_public', 'ram', 'rxtx_factor', 'swap', 'vcpus']
+#     POST /flavors response 200/201 flavor.links[]: required=['href', 'rel']
 #     GET /flavors/{id} response 200 : required=['flavor']
 #     GET /flavors/{id} response 200 flavor: required=['OS-FLV-DISABLED:disabled', 'OS-FLV-EXT-DATA:ephemeral', 'disk', 'id', 'links', 'name', 'os-flavor-access:is_public', 'ram', 'rxtx_factor', 'swap', 'vcpus']
 #     GET /flavors/{id} response 200 flavor.links[]: required=['href', 'rel']
@@ -372,6 +372,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/FlavorCreateResponse'
           description: Ok
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FlavorCreateResponse'
+          description: Ok
         '400':
           description: Error
         '409':
@@ -398,6 +404,8 @@ paths:
       operationId: deleteFlavor
       responses:
         '202':
+          description: Ok
+        '204':
           description: Ok
       security:
       - apiKey: []
