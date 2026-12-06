@@ -34,12 +34,18 @@
 # 5 SCOPE  upstream declares 209 operations; this asset exposes 3. Other methods on the
 #     same paths, not exposed: GET /os-server-groups
 # 7 SAFETY-EXCLUDE  declarable request fields deliberately NOT carried (billing/ownership safety, EXCLUDE_FIELDS): 0
-# 6 K8S-DIRECTION  validation keywords stripped from RESPONSE-derived schemas (kept on requests): 6
+# 6 K8S-DIRECTION  validation keywords stripped from RESPONSE-derived schemas (kept on requests): 12
 #     a request `pattern`/bound/enum constrains what a client may send; in a CRD status it would constrain
 #     what the server may return, which neither Nova nor upstream intends (the meaning inverts).
+#     POST /os-server-groups response 200 : required=['server_group']
+#     POST /os-server-groups response 200 server_group: required=['id', 'members', 'metadata', 'name', 'policies']
+#     POST /os-server-groups response 200 server_group.metadata: required=[]
 #     POST /os-server-groups response 200 server_group.policies: minItems=0
 #     POST /os-server-groups response 200 server_group.policies: maxItems=1
 #     POST /os-server-groups response 200 server_group.policies[]: enum=['affinity', 'anti-affinity']
+#     GET /os-server-groups/{id} response 200 : required=['server_group']
+#     GET /os-server-groups/{id} response 200 server_group: required=['id', 'members', 'metadata', 'name', 'policies']
+#     GET /os-server-groups/{id} response 200 server_group.metadata: required=[]
 #     GET /os-server-groups/{id} response 200 server_group.policies: minItems=0
 #     GET /os-server-groups/{id} response 200 server_group.policies: maxItems=1
 #     GET /os-server-groups/{id} response 200 server_group.policies[]: enum=['affinity', 'anti-affinity']
@@ -161,7 +167,6 @@ components:
 
                 **Available until version 2.63**
               properties: {}
-              required: []
               type: object
             name:
               description: The name of the server group.
@@ -187,15 +192,7 @@ components:
               items:
                 type: string
               type: array
-          required:
-          - id
-          - members
-          - metadata
-          - name
-          - policies
           type: object
-      required:
-      - server_group
       type: object
       x-openstack:
         max-ver: '2.12'
@@ -225,7 +222,6 @@ components:
 
                 **Available until version 2.63**
               properties: {}
-              required: []
               type: object
             name:
               description: The name of the server group.
@@ -251,15 +247,7 @@ components:
               items:
                 type: string
               type: array
-          required:
-          - id
-          - members
-          - metadata
-          - name
-          - policies
           type: object
-      required:
-      - server_group
       type: object
       x-openstack:
         max-ver: '2.12'

@@ -114,17 +114,30 @@
 #     POST /servers request server.return_reservation_id: true makes Nova return {reservation_id} instead of {server}: no server.id/name in the response, no identifier recorded, the CR is stranded while the server is built and billed. With this field unsettable, the create response's `reservation_id` branch (merged into one object by T2) is UNREACHABLE by construction: Nova returns it only when asked
 #     POST /servers request server.min_count: with max_count it builds several servers; the CR manages exactly one and the rest are invisible
 #     POST /servers request server.max_count: max_count: 3 builds three servers and returns one; the other two are invisible to Krateo and billed
-# 6 K8S-DIRECTION  validation keywords stripped from RESPONSE-derived schemas (kept on requests): 15
+# 6 K8S-DIRECTION  validation keywords stripped from RESPONSE-derived schemas (kept on requests): 28
 #     a request `pattern`/bound/enum constrains what a client may send; in a CRD status it would constrain
 #     what the server may return, which neither Nova nor upstream intends (the meaning inverts).
+#     POST /servers response 202 server: required=['OS-DCF:diskConfig', 'id', 'links', 'security_groups']
 #     POST /servers response 202 server.OS-DCF:diskConfig: enum=['AUTO', 'MANUAL']
+#     POST /servers response 202 server.links[]: required=['href', 'rel']
 #     POST /servers response 202 server.links[].rel: enum=['bookmark', 'self']
+#     POST /servers response 202 server.security_groups[]: required=['name']
+#     GET /servers/{id} response 200 : required=['server']
+#     GET /servers/{id} response 200 server: required=['OS-DCF:diskConfig', 'OS-EXT-AZ:availability_zone', 'OS-EXT-STS:power_state', 'OS-EXT-STS:task_state', 'OS-EXT-STS:vm_state', 'OS-SRV-USG:launched_at', 'OS-SRV-USG:terminated_at', 'accessIPv4', 'accessIPv6', 'addresses', 'config_drive', 'created', 'flavor', 'hostId', 'id', 'image', 'key_name', 'links', 'metadata', 'name', 'os-extended-volumes:volumes_attached', 'status', 'tenant_id', 'updated', 'user_id']
 #     GET /servers/{id} response 200 server.OS-EXT-STS:power_state: enum=[0, 1, 3, 4, 6, 7]
+#     GET /servers/{id} response 200 server.addresses{}[]: required=['OS-EXT-IPS-MAC:mac_addr', 'OS-EXT-IPS:type', 'addr', 'version']
 #     GET /servers/{id} response 200 server.addresses{}[].OS-EXT-IPS:type: enum=['fixed', 'floating']
 #     GET /servers/{id} response 200 server.addresses{}[].version: enum=[4, 6]
 #     GET /servers/{id} response 200 server.config_drive: enum=['', 'False', 'True']
+#     GET /servers/{id} response 200 server.fault: required=['code', 'created', 'message']
+#     GET /servers/{id} response 200 server.flavor.links[]: required=['href', 'rel']
 #     GET /servers/{id} response 200 server.flavor.links[].rel: enum=['bookmark', 'self']
+#     GET /servers/{id} response 200 server.image|oneOf0.links[]: required=['href', 'rel']
+#     GET /servers/{id} response 200 server.image|oneOf0.links[].rel: enum=['bookmark', 'self']
+#     GET /servers/{id} response 200 server.links[]: required=['href', 'rel']
 #     GET /servers/{id} response 200 server.links[].rel: enum=['bookmark', 'self']
+#     GET /servers/{id} response 200 server.os-extended-volumes:volumes_attached[]: required=['id']
+#     GET /servers/{id} response 200 server.security_groups[]: required=['name']
 #     GET /servers/{id} response 200 server.status: enum=['ACTIVE', 'BUILD', 'DELETED', 'ERROR', 'HARD_REBOOT', 'MIGRATING', 'PASSWORD', 'PAUSED', 'REBOOT', 'REBUILD', 'RESCUE', 'RESIZE', 'REVERT_RESIZE', 'SHELVED', 'SHELVED_OFFLOADED', 'SHUTOFF', 'SOFT_DELETED', 'SUSPENDED', 'UNKNOWN', 'VERIFY_RESIZE']
 #     GET /servers/{id} response 200 server.tenant_id: pattern='^[a-zA-Z0-9-]*$'
 #     GET /servers/{id} response 200 server.tenant_id: minLength=1
@@ -721,9 +734,6 @@ components:
                     type: string
                   rel:
                     type: string
-                required:
-                - href
-                - rel
                 type: object
               type: array
             security_groups:
@@ -732,15 +742,8 @@ components:
                 properties:
                   name:
                     type: string
-                required:
-                - name
                 type: object
               type: array
-          required:
-          - OS-DCF:diskConfig
-          - id
-          - links
-          - security_groups
           type: object
       type: object
     ServerShowResponse:
@@ -864,11 +867,6 @@ components:
                       type: string
                     version:
                       type: number
-                  required:
-                  - OS-EXT-IPS-MAC:mac_addr
-                  - OS-EXT-IPS:type
-                  - addr
-                  - version
                   type: object
                 type: array
               description: |-
@@ -928,10 +926,6 @@ components:
                 message:
                   description: The error message.
                   type: string
-              required:
-              - code
-              - created
-              - message
               type: object
             flavor:
               additionalProperties: false
@@ -960,9 +954,6 @@ components:
                         type: string
                       rel:
                         type: string
-                    required:
-                    - href
-                    - rel
                     type: object
                   type: array
               type: object
@@ -999,13 +990,7 @@ components:
                           format: uri
                           type: string
                         rel:
-                          enum:
-                          - bookmark
-                          - self
                           type: string
-                      required:
-                      - href
-                      - rel
                       type: object
                     type: array
                 type: object
@@ -1027,9 +1012,6 @@ components:
                     type: string
                   rel:
                     type: string
-                required:
-                - href
-                - rel
                 type: object
               type: array
             metadata:
@@ -1049,8 +1031,6 @@ components:
                 properties:
                   id:
                     type: string
-                required:
-                - id
                 type: object
               type: array
             progress:
@@ -1066,8 +1046,6 @@ components:
                 properties:
                   name:
                     type: string
-                required:
-                - name
                 type: object
               type: array
             status:
@@ -1093,35 +1071,7 @@ components:
             user_id:
               description: The user ID of the user who owns the server.
               type: string
-          required:
-          - OS-DCF:diskConfig
-          - OS-EXT-AZ:availability_zone
-          - OS-EXT-STS:power_state
-          - OS-EXT-STS:task_state
-          - OS-EXT-STS:vm_state
-          - OS-SRV-USG:launched_at
-          - OS-SRV-USG:terminated_at
-          - accessIPv4
-          - accessIPv6
-          - addresses
-          - config_drive
-          - created
-          - flavor
-          - hostId
-          - id
-          - image
-          - key_name
-          - links
-          - metadata
-          - name
-          - os-extended-volumes:volumes_attached
-          - status
-          - tenant_id
-          - updated
-          - user_id
           type: object
-      required:
-      - server
       type: object
       x-openstack:
         max-ver: '2.2'

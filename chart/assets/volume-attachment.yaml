@@ -42,10 +42,14 @@
 # 5 SCOPE  upstream declares 209 operations; this asset exposes 3. Other methods on the
 #     same paths, not exposed: GET /servers/{server_id}/os-volume_attachments, PUT /servers/{server_id}/os-volume_attachments/{id}
 # 7 SAFETY-EXCLUDE  declarable request fields deliberately NOT carried (billing/ownership safety, EXCLUDE_FIELDS): 0
-# 6 K8S-DIRECTION  validation keywords stripped from RESPONSE-derived schemas (kept on requests): 2
+# 6 K8S-DIRECTION  validation keywords stripped from RESPONSE-derived schemas (kept on requests): 6
 #     a request `pattern`/bound/enum constrains what a client may send; in a CRD status it would constrain
 #     what the server may return, which neither Nova nor upstream intends (the meaning inverts).
+#     POST /servers/{server_id}/os-volume_attachments response 200 : required=['volumeAttachment']
+#     POST /servers/{server_id}/os-volume_attachments response 200 volumeAttachment: required=['id', 'serverId', 'volumeId']
 #     POST /servers/{server_id}/os-volume_attachments response 200 volumeAttachment.device: pattern='(^/dev/x{0,1}[a-z]{0,1}d{0,1})([a-z]+)[0-9]*$'
+#     GET /servers/{server_id}/os-volume_attachments/{volume_id} response 200 : required=['volumeAttachment']
+#     GET /servers/{server_id}/os-volume_attachments/{volume_id} response 200 volumeAttachment: required=['id', 'serverId', 'volumeId']
 #     GET /servers/{server_id}/os-volume_attachments/{volume_id} response 200 volumeAttachment.device: pattern='(^/dev/x{0,1}[a-z]{0,1}d{0,1})([a-z]+)[0-9]*$'
 # FORMAT accounting (every `format` carried; none is claimed to be enforced):
 #   A numeric, emitted by oasgen, SHAPES the CRD: none
@@ -156,13 +160,7 @@ components:
               description: The UUID of the attached volume.
               format: uuid
               type: string
-          required:
-          - id
-          - serverId
-          - volumeId
           type: object
-      required:
-      - volumeAttachment
       type: object
       x-openstack:
         max-ver: '2.69'
@@ -191,13 +189,7 @@ components:
               description: The UUID of the attached volume.
               format: uuid
               type: string
-          required:
-          - id
-          - serverId
-          - volumeId
           type: object
-      required:
-      - volumeAttachment
       type: object
       x-openstack:
         max-ver: '2.69'

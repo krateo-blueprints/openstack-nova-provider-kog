@@ -54,9 +54,13 @@
 # 5 SCOPE  upstream declares 209 operations; this asset exposes 3. Other methods on the
 #     same paths, not exposed: GET /os-aggregates, PUT /os-aggregates/{id}
 # 7 SAFETY-EXCLUDE  declarable request fields deliberately NOT carried (billing/ownership safety, EXCLUDE_FIELDS): 0
-# 6 K8S-DIRECTION  validation keywords stripped from RESPONSE-derived schemas (kept on requests): 0
+# 6 K8S-DIRECTION  validation keywords stripped from RESPONSE-derived schemas (kept on requests): 4
 #     a request `pattern`/bound/enum constrains what a client may send; in a CRD status it would constrain
 #     what the server may return, which neither Nova nor upstream intends (the meaning inverts).
+#     POST /os-aggregates response 200 : required=['aggregate']
+#     POST /os-aggregates response 200 aggregate: required=['availability_zone', 'created_at', 'deleted', 'deleted_at', 'id', 'name', 'updated_at']
+#     GET /os-aggregates/{id} response 200 : required=['aggregate']
+#     GET /os-aggregates/{id} response 200 aggregate: required=['availability_zone', 'created_at', 'deleted', 'deleted_at', 'hosts', 'id', 'metadata', 'name', 'updated_at']
 # FORMAT accounting (every `format` carried; none is claimed to be enforced):
 #   A numeric, emitted by oasgen, SHAPES the CRD: none
 #   B measured INERT end to end (uuid: no `format=` on any field derived from our document in the guard fingerprint at 0.54.1 and 0.98.0; oasgen's own scaffolding does carry format, so the guard prints it): none
@@ -193,17 +197,7 @@ components:
                 the previous example, the offset value is `-05:00`.
               format: date-time
               type: string
-          required:
-          - availability_zone
-          - created_at
-          - deleted
-          - deleted_at
-          - id
-          - name
-          - updated_at
           type: object
-      required:
-      - aggregate
       type: object
       x-openstack:
         max-ver: '2.40'
@@ -283,19 +277,7 @@ components:
                 the previous example, the offset value is `-05:00`.
               format: date-time
               type: string
-          required:
-          - availability_zone
-          - created_at
-          - deleted
-          - deleted_at
-          - hosts
-          - id
-          - metadata
-          - name
-          - updated_at
           type: object
-      required:
-      - aggregate
       type: object
       x-openstack:
         max-ver: '2.40'

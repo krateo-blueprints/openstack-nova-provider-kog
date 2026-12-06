@@ -550,6 +550,11 @@ EXCLUDE_FIELDS = {
 }
 
 
+# An asset whose response has alternatives for a reason that NO request field selects may say so here
+# (asset name -> reason). Empty today: server's alternative is selected by return_reservation_id.
+ENVELOPE_WAIVERS = {}
+
+
 def exclude_fields(s, rep, where):
     for (w_, path), why in EXCLUDE_FIELDS.items():
         if w_ != where:
@@ -672,7 +677,11 @@ def take_schema(spec, name, guide_name, rep, where, new_name, envelope, directio
 # attachment could never reconcile because of our own schema.
 RESPONSE_STRIP = ("pattern", "minLength", "maxLength", "minimum", "maximum", "exclusiveMinimum",
                   "exclusiveMaximum", "multipleOf", "minItems", "maxItems", "uniqueItems", "enum",
-                  "minProperties", "maxProperties")
+                  "minProperties", "maxProperties",
+                  # `required` is the same inversion with teeth (Diego 2026-12-06): the others over-constrain a
+                  # VALUE, this one makes the API server REFUSE the status write when Nova omits a member
+                  # (e.g. the extension fields OS-EXT-IPS:type / OS-EXT-IPS-MAC:mac_addr, which vary by cloud).
+                  "required")
 
 
 def strip_response_validation(node, path, rep, where):
@@ -689,6 +698,12 @@ def strip_response_validation(node, path, rep, where):
         strip_response_validation(node["items"], path + "[]", rep, where)
     if isinstance(node.get("additionalProperties"), dict):
         strip_response_validation(node["additionalProperties"], path + "{}", rep, where)
+    for kw in ("oneOf", "anyOf"):
+        before = len(rep.strip)
+        for i, b in enumerate(node.get(kw) or []):
+            strip_response_validation(b, f"{path}|{kw}{i}", rep, where)
+        if len(rep.strip) > before:   # something inside the branches changed: say so for the audit
+            rep.dropped.append((where, path, kw, "K8S-DIRECTION"))
 
 
 def audit_drops(orig, out, path, where, recorded):
@@ -1208,15 +1223,17 @@ def self_test(spec_path):
     # 2. required fields come through
     show = comp["FlavorShowResponse"]["properties"]["flavor"]
     want = sorted(schemas["FlavorShowResponse_20"]["properties"]["flavor"]["required"])
-    arm("5 show response `required` is upstream's 11 fields (hand-written had 5)",
-        len(want) == 11 and sorted(show["required"]) == want, str(show.get("required")))
+    arm("5 upstream's show response declares 11 `required` fields, and NONE reaches our response schema "
+        "(RESPONSE_STRIP carries `required`: a status write must not be refusable)",
+        len(want) == 11 and "required" not in show, str(show.get("required")))
     arm("6 create request `required` is exactly disk,name,ram,vcpus",
         sorted(comp["FlavorCreateRequest"]["properties"]["flavor"]["required"])
         == ["disk", "name", "ram", "vcpus"])
     mut = copy.deepcopy(spec)
-    mut["components"]["schemas"]["FlavorShowResponse_20"]["properties"]["flavor"]["required"].remove("swap")
-    arm("7 mutation: drop `swap` from upstream's required and the output loses it",
-        "swap" not in build(mut, FLAVOR)[0]["FlavorShowResponse"]["properties"]["flavor"]["required"])
+    _rq = mut["components"]["schemas"]["FlavorsCreate_21"]["properties"]["flavor"]["required"]
+    _rq.remove("disk")
+    arm("7 mutation: drop `disk` from upstream's REQUEST required and the output loses it (required is carried on requests)",
+        "disk" not in build(mut, FLAVOR)[0]["FlavorCreateRequest"]["properties"]["flavor"]["required"])
     # 3. envelope
     arm("8 all three bodies have exactly one top-level property: flavor",
         all(set(comp[n]["properties"]) == {"flavor"} for n in comp), str(list(comp)))
@@ -1411,13 +1428,18 @@ def self_test(spec_path):
         del EXCLUDE_FIELDS[("POST /servers request", "server.nope")]
     arm("22zh a stale EXCLUDE_FIELDS entry REFUSES", _stale)
     arm("22zi every EXCLUDE_FIELDS entry carries a non-empty reason", all(v.strip() for v in EXCLUDE_FIELDS.values()))
-    _unsel = []
+    _unsel, _merging = [], set()
     for _nm, _cfg in ASSETS.items():
         _rep = build(spec, _cfg)[3]
-        if any(t[1] == "<root>" for t in _rep.union) and not _rep.excluded:
-            _unsel.append(_nm)
-    arm("22zj an asset whose RESPONSE envelope has alternatives (merged top-level oneOf) must exclude the request field that selects one",
+        if any(t[1] == "<root>" for t in _rep.union):
+            _merging.add(_nm)
+            if not _rep.excluded and _nm not in ENVELOPE_WAIVERS:
+                _unsel.append(_nm)
+    arm("22zj an asset whose RESPONSE envelope has alternatives (merged top-level oneOf) EITHER excludes the request field that "
+        "selects one OR carries a stated waiver (ENVELOPE_WAIVERS), so an unrelated alternative need not invent an exclusion",
         _unsel == [], str(_unsel))
+    arm("22zl every ENVELOPE_WAIVERS entry has a reason and names an asset that really merges (no stale waiver)",
+        all(v.strip() and k in _merging for k, v in ENVELOPE_WAIVERS.items()), str(ENVELOPE_WAIVERS))
     _m = {"oneOf": [{"properties": {"a": {}}}, {"properties": {"b": {}}}]}
     _r = Report()
     merge_object_alternatives(_m, "t", _r, "t response")
@@ -1455,6 +1477,37 @@ def self_test(spec_path):
     _pol["description"] = _pol["description"].split("\n\n" + BOUNDARY_MARK)[0]
     arm("22ze control: stripping the note from the REAL server-group asset makes 22zd's detector find soft-* (22zd can fail)",
         [g[2] for g in enum_boundary_gaps(_sg)] == [["soft-anti-affinity", "soft-affinity"]], str(enum_boundary_gaps(_sg))[:200])
+    def addr_item(doc_comp):
+        return doc_comp["ServerShowResponse"]["properties"]["server"]["properties"]["addresses"][
+            "additionalProperties"]["items"]
+
+    _srv = build(spec, SERVER)[0]
+    arm("22zm response-side `required` is stripped at a SURFACED status path (server.addresses values) (subject)",
+        "required" not in addr_item(_srv), str(addr_item(_srv).get("required")))
+    arm("22zn control: REQUEST-side `required` is kept (server request still requires its fields)",
+        bool(_srv["ServerCreateRequest"]["properties"]["server"].get("required")))
+    _saved_rs = globals()["RESPONSE_STRIP"]
+    globals()["RESPONSE_STRIP"] = tuple(k for k in _saved_rs if k != "required")
+    try:
+        _unstripped = addr_item(build(spec, SERVER)[0]).get("required")
+    finally:
+        globals()["RESPONSE_STRIP"] = _saved_rs
+    arm("22zo control: without `required` in RESPONSE_STRIP the same path DOES carry it (22zm can fail)",
+        bool(_unstripped), str(_unstripped))
+    def has_key(n, key):
+        if isinstance(n, dict):
+            return key in n or any(has_key(v, key) for k, v in n.items() if k != "properties") or \
+                any(has_key(v, key) for v in (n.get("properties") or {}).values())
+        if isinstance(n, list):
+            return any(has_key(v, key) for v in n)
+        return False
+
+    _any_resp_req = []
+    for _nm, _cfg in ASSETS.items():
+        for _cn, _cs in build(spec, _cfg)[0].items():
+            if "Response" in _cn and has_key(_cs, "required"):
+                _any_resp_req.append((_nm, _cn))
+    arm("22zp no generated RESPONSE component carries a `required` key anywhere", _any_resp_req == [], str(_any_resp_req))
     arm("23 the oneOf/anyOf spots left are exactly `swap` in the two responses",
         sorted((w.split(" response")[0], p) for w, p, kw in rep.remaining_union)
         == [("GET /flavors/{id}", "flavor.swap"), ("POST /flavors", "flavor.swap")], str(rep.remaining_union))

@@ -32,12 +32,16 @@
 # 5 SCOPE  upstream declares 209 operations; this asset exposes 3. Other methods on the
 #     same paths, not exposed: GET /os-keypairs
 # 7 SAFETY-EXCLUDE  declarable request fields deliberately NOT carried (billing/ownership safety, EXCLUDE_FIELDS): 0
-# 6 K8S-DIRECTION  validation keywords stripped from RESPONSE-derived schemas (kept on requests): 6
+# 6 K8S-DIRECTION  validation keywords stripped from RESPONSE-derived schemas (kept on requests): 10
 #     a request `pattern`/bound/enum constrains what a client may send; in a CRD status it would constrain
 #     what the server may return, which neither Nova nor upstream intends (the meaning inverts).
+#     POST /os-keypairs response 201 : required=['keypair']
+#     POST /os-keypairs response 201 keypair: required=['fingerprint', 'name', 'public_key', 'user_id']
 #     POST /os-keypairs response 201 keypair.user_id: pattern='^[a-zA-Z0-9-]*$'
 #     POST /os-keypairs response 201 keypair.user_id: minLength=1
 #     POST /os-keypairs response 201 keypair.user_id: maxLength=255
+#     GET /os-keypairs/{name} response 200 : required=['keypair']
+#     GET /os-keypairs/{name} response 200 keypair: required=['created_at', 'deleted', 'deleted_at', 'fingerprint', 'id', 'name', 'public_key', 'updated_at', 'user_id']
 #     GET /os-keypairs/{name} response 200 keypair.user_id: pattern='^[a-zA-Z0-9-]*$'
 #     GET /os-keypairs/{name} response 200 keypair.user_id: minLength=1
 #     GET /os-keypairs/{name} response 200 keypair.user_id: maxLength=255
@@ -156,14 +160,7 @@ components:
             user_id:
               description: The user_id for a keypair.
               type: string
-          required:
-          - fingerprint
-          - name
-          - public_key
-          - user_id
           type: object
-      required:
-      - keypair
       type: object
       x-openstack:
         max-ver: '2.1'
@@ -224,19 +221,7 @@ components:
             user_id:
               description: The user_id for a keypair.
               type: string
-          required:
-          - created_at
-          - deleted
-          - deleted_at
-          - fingerprint
-          - id
-          - name
-          - public_key
-          - updated_at
-          - user_id
           type: object
-      required:
-      - keypair
       type: object
       x-openstack:
         max-ver: '2.1'
