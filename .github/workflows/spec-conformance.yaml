@@ -50,3 +50,13 @@ jobs:
 
       - name: Report divergences from upstream (exit 0 on divergence)
         run: python3 -I hack/spec-conformance.py
+
+      # PROTOTYPE (flavor only): chart/assets/flavor.yaml is GENERATED from the same
+      # pinned upstream file by hack/gen-asset-from-upstream.py. The self-test runs
+      # with mutations that must change the output; --check fails if the committed
+      # asset is not byte-for-byte what the generator produces now.
+      - name: Self-test the flavor asset generator
+        run: python3 -I hack/gen-asset-from-upstream.py --self-test
+
+      - name: flavor.yaml is exactly what the generator produces
+        run: python3 -I hack/gen-asset-from-upstream.py --check

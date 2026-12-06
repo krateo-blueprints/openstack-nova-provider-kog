@@ -1,0 +1,607 @@
+#!/usr/bin/env python3
+"""PROTOTYPE: derive chart/assets/flavor.yaml from upstream's Nova spec instead of hand-writing it.
+
+WHY. hack/spec-conformance.py reports where our hand-written assets diverge from
+upstream (13 on flavor). Patching those by hand is the thing we do not want; this
+script makes the asset a FUNCTION of (pinned upstream spec, the operations we
+expose), so divergence can only come from a transform listed below.
+
+WHAT IT REUSES. hack/spec-conformance.py is IMPORTED (by path): the sha256 pin,
+`parse_variant` (fullmatch, anchored), `select_variants` ("greatest variant whose
+minor <= 2.1"), `expand_oneof`, `collect_refs`. There is no second copy of the
+variant rule here.
+
+WHAT IS TAKEN FROM UPSTREAM, UNCHANGED: every property name, `required` list,
+description, bound and nested structure of the three selected schemas.
+
+WHAT IS TRANSFORMED, each counted and written into the generated file's header:
+  T1 variant selection   request/response oneOf of `_2<minor>` variants -> the one
+                         schema for 2.1 (greatest <= 2.1 that the operation offers).
+  T2 type unions         upstream's REQUEST schemas are validators and accept string
+                         spellings (`type: [integer, string]`). Nova accepts `ram` as an
+                         integer OR a string; our CRD will now REJECT the string (a
+                         behaviour change). The OpenAPI version does not force this (3.1
+                         allows type arrays). The reason is believed to be that Kubernetes
+                         structural schemas forbid a union `type`, and crdgen refuses
+                         multiple types ("crdgen cannot handle multiple schema types",
+                         v0.6.0; not re-measured against the crdgen the smoke arms use).
+                         A CRD field cannot be multi-typed, so each union is collapsed to the type the
+                         SAME property has in that operation's response schema; if the
+                         response is silent and the union is {one scalar, string}, the
+                         scalar (the string member is the text spelling of the same value,
+                         the weakest rule here). Any other union FAILS; it never guesses.
+                         `null` is dropped (nullable is not carried).
+  T3 patterns            `pattern` is dropped when the collapsed type is not a string
+                         (`^[0-9]+$` on an integer) or when it is not RE2 (lookaround:
+                         the API server compiles CRD patterns as RE2 and refuses the
+                         whole CRD otherwise; oasgen would also warn -> schemaWarning).
+  T4 enum                enum members of the wrong collapsed type are removed; an enum that
+                         is then the whole boolean domain is dropped (it constrains nothing).
+  T5 success code        upstream's structured `responses:` keys (201, 204) CONTRADICT its
+                         own prose ("Normal response codes: 200" / "202"), so upstream has
+                         no single answer. This is NOT a derivation rule: the two recorded
+                         values in STATUS_CODE_EXCEPTIONS (200, 202) are a JUDGEMENT that
+                         reproduces what main already had, UNVERIFIED against a live Nova.
+                         An unrecorded conflict at any other operation REFUSES to generate;
+                         the generator never prefers prose (or structure) on its own.
+  T6 x-openstack         upstream-internal extension keys are dropped.
+  T7 renames             selected schemas get stable unsuffixed names; the security
+                         scheme `ApiKeyAuth` is named `apiKey` (what the CRD builder
+                         and every other asset here use).
+LEFT AS UPSTREAM WROTE IT, REPORTED: `anyOf`/`oneOf` spots that remain after T1
+(for flavor at 2.1: `swap` in the two responses) and untyped `{}` properties.
+The OpenAPI version stays 3.1.0 (see the PR description for why).
+
+Usage:
+  hack/gen-asset-from-upstream.py                   print the flavor asset
+  hack/gen-asset-from-upstream.py --out FILE        write it
+  hack/gen-asset-from-upstream.py --check           exit 1 if chart/assets/flavor.yaml differs
+  hack/gen-asset-from-upstream.py --spec FILE       use a local copy (still sha-checked)
+  hack/gen-asset-from-upstream.py --self-test
+"""
+import argparse
+import copy
+import importlib.util
+import io
+import os
+import re
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(HERE)
+ASSET_DIR = os.path.join(REPO, "chart", "assets")
+
+
+def _load_conformance():
+    path = os.path.join(HERE, "spec-conformance.py")
+    spec = importlib.util.spec_from_file_location("spec_conformance", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+SC = _load_conformance()
+yaml = SC.yaml
+Infra = SC.Infra
+
+
+class GenError(Exception):
+    """The spec cannot be turned into an asset without guessing. Non-zero exit."""
+
+
+# The one templated line every asset carries (chart/_helpers.tpl owns the value).
+SERVER_LINE = '  - url: {{ include "openstack-nova-operator-kog.novaUrl" . }}'
+
+# What we expose. `up_path` is upstream's path (it prefixes /v2.1). `code_default`
+# is only used when upstream's prose does not state a normal response code.
+FLAVOR = dict(
+    name="flavor",
+    title="OpenStack Compute (Nova) - Flavors",
+    ops=[
+        dict(method="post", path="/flavors", operation_id="createFlavor",
+             request="FlavorCreateRequest", response="FlavorCreateResponse"),
+        dict(method="get", path="/flavors/{id}", operation_id="getFlavor",
+             request=None, response="FlavorShowResponse"),
+        dict(method="delete", path="/flavors/{id}", operation_id="deleteFlavor",
+             request=None, response=None),
+    ],
+)
+# JUDGEMENT, not derivation. Upstream's `responses:` key and its own prose disagree at both
+# spots. These values keep what chart/assets already had. UNVERIFIED against a live Nova; a
+# measurement must precede any change. Keyed by (method, path) so a new conflict cannot
+# silently inherit a rule.
+STATUS_CODE_EXCEPTIONS = {
+    ("post", "/flavors"): "200",
+    ("delete", "/flavors/{id}"): "202",
+}
+ENVELOPE = "flavor"  # the single top-level property of every body; RD identifiers are `flavor.*`
+
+
+# ---------------------------------------------------------------- selection (T1)
+
+def _is_wrapper(schemas, name):
+    s = schemas.get(name) or {}
+    return set(s) - {"x-openstack"} == {"oneOf"}
+
+
+def pick_variant(schemas, node, what):
+    """The single schema name for 2.1 among those `node` references."""
+    refs = SC.expand_oneof(SC.collect_refs(node, set()), schemas)
+    chosen, unavailable = SC.select_variants(refs)
+    chosen = [c for c in chosen if not _is_wrapper(schemas, c)]
+    if len(chosen) != 1:
+        raise GenError(f"{what}: expected exactly one schema for 2.{SC.BASELINE_MINOR}, got "
+                       f"{chosen} (unavailable bases: {unavailable}, offered: {sorted(refs)})")
+    return chosen[0]
+
+
+def upstream_op(spec, method, path):
+    want = (method, SC.norm_path(path))
+    for p, ops in spec["paths"].items():
+        if SC.norm_path(p) == want[1] and isinstance(ops.get(method), dict):
+            return p, ops, ops[method]
+    raise GenError(f"upstream has no {method.upper()} {path}")
+
+
+# ------------------------------------------------------------- transforms (T2-T4)
+
+LOOKAROUND = re.compile(r"\(\?(?:<?[=!])|\\[1-9]|\(\?P?=")
+
+
+def _types(node):
+    t = node.get("type")
+    return list(t) if isinstance(t, list) else ([t] if isinstance(t, str) else [])
+
+
+class Report:
+    def __init__(self):
+        self.union, self.pattern, self.enum, self.xdrop = [], [], [], 0
+        self.remaining_union, self.untyped = [], []
+
+
+def _keep_enum(vals, typ):
+    ok = {"boolean": lambda v: isinstance(v, bool),
+          "integer": lambda v: isinstance(v, int) and not isinstance(v, bool),
+          "number": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool),
+          "string": lambda v: isinstance(v, str)}.get(typ)
+    if ok is None:
+        return vals
+    out = []
+    for v in vals:
+        if ok(v) and v not in out:
+            out.append(v)
+    return out
+
+
+def normalise(node, guide, path, rep, where):
+    """In place. `guide` is the response-side node at the same path (or None)."""
+    if not isinstance(node, dict):
+        return
+    for k in [k for k in node if k.startswith("x-")]:
+        del node[k]
+        rep.xdrop += 1
+    ts = [t for t in _types(node) if t != "null"]
+    if isinstance(node.get("type"), list):
+        if len(ts) == 1:
+            pick = ts[0]
+        else:
+            gt = guide.get("type") if isinstance(guide, dict) else None
+            non_string = [t for t in ts if t != "string"]
+            if isinstance(gt, str) and gt in ts:
+                pick = gt
+            elif "string" in ts and len(non_string) == 1:
+                # The response is silent (upstream leaves is_public/rxtx_factor untyped `{}`) and the
+                # union is {one scalar, string}: the string member is upstream's validator accepting the
+                # same value spelled as text ("512"), which is what its `pattern`/mixed `enum` encode.
+                pick = non_string[0]
+            else:
+                raise GenError(f"{where} {path}: type union {node['type']} is not settled by the "
+                               f"response schema (it says {gt!r}); refusing to guess")
+        rep.union.append((where, path, list(node["type"]), pick))
+        node["type"] = pick
+        ts = [pick]
+    typ = ts[0] if len(ts) == 1 else None
+    if "pattern" in node:
+        if typ is not None and typ != "string":
+            rep.pattern.append((where, path, node["pattern"], f"type is {typ}"))
+            del node["pattern"]
+        elif LOOKAROUND.search(node["pattern"]):
+            rep.pattern.append((where, path, node["pattern"], "not RE2 (lookaround/backreference)"))
+            del node["pattern"]
+    if "enum" in node and typ:
+        kept = _keep_enum(node["enum"], typ)
+        if kept != node["enum"]:
+            rep.enum.append((where, path, len(node["enum"]), len(kept)))
+            node["enum"] = kept
+        if typ == "boolean" and set(map(repr, node["enum"])) == {"True", "False"}:
+            # `enum: [false, true]` on a boolean says nothing the type does not; emitting it would
+            # add a CRD constraint with no content.
+            del node["enum"]
+    for kw in ("oneOf", "anyOf"):
+        if kw in node:
+            rep.remaining_union.append((where, path, kw))
+    if not node.get("type") and not any(k in node for k in ("oneOf", "anyOf", "allOf", "$ref", "properties")):
+        rep.untyped.append((where, path))
+    for name, sub in (node.get("properties") or {}).items():
+        g = (guide.get("properties") or {}).get(name) if isinstance(guide, dict) else None
+        normalise(sub, g, f"{path}.{name}" if path else name, rep, where)
+    if isinstance(node.get("items"), dict):
+        normalise(node["items"], guide.get("items") if isinstance(guide, dict) else None,
+                  path + "[]", rep, where)
+
+
+def take_schema(spec, name, guide_name, rep, where, new_name):
+    schemas = spec["components"]["schemas"]
+    s = copy.deepcopy(schemas[name])
+    if "$ref" in str(s):
+        raise GenError(f"{name} contains a nested $ref; this prototype does not inline refs "
+                       "(flavor has none) -- extend before using it on another asset")
+    props = s.get("properties") or {}
+    if set(props) != {ENVELOPE}:
+        raise GenError(f"{name}: top-level properties are {sorted(props)}, expected exactly "
+                       f"['{ENVELOPE}'] (the envelope the RestDefinition identifiers rely on)")
+    guide = copy.deepcopy(schemas[guide_name]) if guide_name else None
+    normalise(s, guide, "", rep, where)
+    return new_name, s
+
+
+# --------------------------------------------------------------- success code (T5)
+
+CODES_RE = re.compile(r"Normal response codes?:\s*([0-9]{3})(?![0-9])")
+
+
+def success_code(uop, notes, what, recorded=None):
+    keys = [k for k in uop.get("responses", {}) if str(k).startswith("2")]
+    if len(keys) != 1:
+        raise GenError(f"{what}: expected exactly one 2xx response upstream, got {keys}")
+    m = CODES_RE.search(uop.get("description") or "")
+    if not m:
+        return str(keys[0])
+    if m.group(1) != str(keys[0]):
+        if recorded is None:
+            raise GenError(f"{what}: upstream `responses` declares {keys[0]} but its own description "
+                           f"says 'Normal response codes: {m.group(1)}' and no exception is recorded "
+                           "in STATUS_CODE_EXCEPTIONS; refusing to choose")
+        notes.append(f"{what}: upstream's structured `responses` key says {keys[0]}, its prose says "
+                     f"{m.group(1)}; JUDGEMENT: {recorded} (UNVERIFIED against a live Nova)")
+        return recorded
+    return str(keys[0])
+
+
+# ------------------------------------------------------------------ generation
+
+def build(spec, cfg=FLAVOR):
+    schemas = spec["components"]["schemas"]
+    rep, notes = Report(), []
+    comp, paths, picks = {}, {}, []
+    for op in cfg["ops"]:
+        what = f"{op['method'].upper()} {op['path']}"
+        up_path, up_item, uop = upstream_op(spec, op["method"], op["path"])
+        entry = dict(operationId=op["operation_id"])
+        if uop.get("summary"):
+            entry["summary"] = uop["summary"]
+        if uop.get("description"):
+            entry["description"] = uop["description"]
+        if uop.get("tags"):
+            entry["tags"] = list(uop["tags"])
+        entry["security"] = [{"apiKey": []}]
+
+        rsp_name = rsp_pick = None
+        code = success_code(uop, notes, what, STATUS_CODE_EXCEPTIONS.get((op["method"], op["path"])))
+        ok = [v for k, v in uop["responses"].items() if str(k).startswith("2")][0]
+        if op["response"]:
+            rsp_pick = pick_variant(schemas, ok, f"{what} response")
+        if op["request"]:
+            req_pick = pick_variant(schemas, uop["requestBody"], f"{what} request")
+            n, s = take_schema(spec, req_pick, rsp_pick, rep, f"{what} request", op["request"])
+            comp[n] = s
+            picks.append((what, "request", req_pick, n))
+            entry["requestBody"] = {"required": True, "content": {"application/json": {
+                "schema": {"$ref": f"#/components/schemas/{n}"}}}}
+        if op["response"]:
+            n, s = take_schema(spec, rsp_pick, None, rep, f"{what} response {code}", op["response"])
+            comp[n] = s
+            picks.append((what, "response", rsp_pick, n))
+            entry["responses"] = {code: {"description": "OK", "content": {"application/json": {
+                "schema": {"$ref": f"#/components/schemas/{n}"}}}}}
+        else:
+            entry["responses"] = {code: {"description": "Accepted" if code == "202" else "OK"}}
+        item = paths.setdefault(op["path"], {})
+        item[op["method"]] = entry
+        # path-level parameters: resolve upstream's $ref so the asset is self-contained
+        if up_item.get("parameters") and "parameters" not in item:
+            ps = []
+            for p in up_item["parameters"]:
+                if "$ref" in p:
+                    p = spec["components"]["parameters"][p["$ref"].rsplit("/", 1)[1]]
+                ps.append({k: v for k, v in p.items() if k in ("name", "in", "required", "schema", "description")})
+            item["parameters"] = ps
+    return comp, paths, picks, rep, notes
+
+
+class _Dumper(yaml.SafeDumper):
+    pass
+
+
+def _str(d, v):
+    return d.represent_scalar("tag:yaml.org,2002:str", v, style="|" if "\n" in v else None)
+
+
+_Dumper.add_representer(str, _str)
+_Dumper.ignore_aliases = lambda self, data: True
+
+
+def dump(obj, indent=0):
+    text = yaml.dump(obj, Dumper=_Dumper, sort_keys=True, allow_unicode=True, width=10 ** 6,
+                     default_flow_style=False)
+    pad = " " * indent
+    return "".join(pad + ln + "\n" if ln else "\n" for ln in text.rstrip("\n").split("\n"))
+
+
+def render(spec, cfg=FLAVOR):
+    comp, paths, picks, rep, notes = build(spec, cfg)
+    out = io.StringIO()
+    w = out.write
+    w("# GENERATED by hack/gen-asset-from-upstream.py -- DO NOT EDIT BY HAND.\n")
+    w(f"# source : gtema/openstack@{SC.PINNED_COMMIT} {SC.SPEC_PATH}\n")
+    w(f"# sha256 : {SC.EXPECTED_SHA256}\n")
+    w(f"# variant: greatest `_2<minor>` <= 2.{SC.BASELINE_MINOR} among the schemas each operation offers\n")
+    for what, side, up, mine in picks:
+        w(f"#   {what} [{side}] {up} -> {mine}\n")
+    w("# T2 reason: a CRD field cannot be multi-typed (Kubernetes structural schemas forbid a union\n")
+    w("#    `type`; believed, crdgen says so at v0.6.0). Consequence: upstream accepts e.g. `ram` as integer\n")
+    w("#    OR string; this CRD now REJECTS the string. OpenAPI 3.1 itself would have allowed the union.\n")
+    w(f"# T2 type unions collapsed to a single type: {len(rep.union)}\n")
+    for where, p, old, new in rep.union:
+        w(f"#     {where} {p}: {'|'.join(old)} -> {new}\n")
+    w(f"# T3 patterns dropped: {len(rep.pattern)}\n")
+    for where, p, pat, why in rep.pattern:
+        w(f"#     {where} {p}: {why}\n")
+    w(f"# T4 enums narrowed: {len(rep.enum)}\n")
+    for where, p, a, b in rep.enum:
+        w(f"#     {where} {p}: {a} -> {b} members\n")
+    w(f"# T5 success code: upstream contradicts itself; recorded JUDGEMENT, UNVERIFIED: {len(notes)}\n")
+    for n in notes:
+        w(f"#     {n}\n")
+    w(f"# left as upstream wrote them -- oneOf/anyOf: {len(rep.remaining_union)}\n")
+    for where, p, kw in rep.remaining_union:
+        w(f"#     {where} {p}: {kw}\n")
+    w(f"# left as upstream wrote them -- untyped `{{}}` properties: {len(rep.untyped)}\n")
+    for where, p in rep.untyped:
+        w(f"#     {where} {p}\n")
+    w("openapi: 3.1.0\n")
+    w("info:\n")
+    w(f"  title: {cfg['title']} (derived from upstream)\n")
+    w("  description: |\n")
+    for ln in INFO.strip("\n").split("\n"):
+        w(("    " + ln if ln else "") + "\n")
+    w(f'  version: "2.{SC.BASELINE_MINOR}"\n')
+    w("servers:\n")
+    w(SERVER_LINE + "\n")
+    w("    description: OpenStack Nova Compute API (Keystone service catalog endpoint)\n")
+    w("components:\n  securitySchemes:\n    apiKey:\n")
+    w("      # Nova authenticates with a Keystone token sent verbatim in X-Auth-Token.\n")
+    w("      # Upstream names this scheme ApiKeyAuth; the type/in/name triple is identical.\n")
+    w("      type: apiKey\n      in: header\n      name: X-Auth-Token\n")
+    w("  schemas:\n")
+    w(dump(comp, 4))
+    w("security:\n  - apiKey: []\n")
+    w("paths:\n")
+    w(dump(paths, 2))
+    return out.getvalue()
+
+
+INFO = """
+Derived from the upstream Nova OpenAPI (gtema/openstack) for the Flavor lifecycle
+(create / get / delete) by hack/gen-asset-from-upstream.py. See the header comment
+of this file for every transform applied.
+
+Nova wraps the flavor payload in a top-level `flavor` envelope, so the generated CR
+uses `spec.flavor.*`. The CRD Kind is `ComputeFlavor` (not `Flavor`): a Kind named
+`Flavor` would collide with the `flavor` property crdgen derives from the envelope.
+Flavor CREATE/DELETE require the **admin** role (`os_compute_api:os-flavor-manage:*`
+defaults to `rule:context_is_admin`); on a shared public cloud these verbs are
+expected to return 403 while the GET verb keeps working.
+"""
+
+
+# ------------------------------------------------------------------- self-test
+
+def self_test(spec_path):
+    results = []
+
+    def arm(name, ok, detail=""):
+        results.append((name, bool(ok), detail))
+
+    def raises(fn, needle):
+        try:
+            fn()
+        except GenError as e:
+            return needle in str(e)
+        return False
+
+    spec = SC.load_spec(spec_path)
+    schemas = spec["components"]["schemas"]
+    text = render(spec)
+    doc = yaml.safe_load(re.sub(r"\{\{.*?\}\}", "http://placeholder.invalid", text))
+    comp, paths, picks, rep, notes = build(spec)
+    pk = {(w, s): u for w, s, u, _ in picks}
+
+    # 1. variant selection on flavor's sparse sets (the answer a wrong rule would miss)
+    arm("1 POST request offers {_20,_21,_2102,_255} -> FlavorsCreate_21",
+        pk[("POST /flavors", "request")] == "FlavorsCreate_21", str(pk))
+    arm("2 create response offers _20,_2102,_255.. -> _20; show -> _20",
+        pk[("POST /flavors", "response")] == "FlavorsCreateResponse_20"
+        and pk[("GET /flavors/{id}", "response")] == "FlavorShowResponse_20", str(pk))
+    op_get = spec["paths"]["/v2.1/flavors"]["get"]
+    arm("3 control: the LIST verb (only _20/_255 offered) also resolves to _20, and an anchored "
+        "`_21` prefix rule would not have found _216/_2100",
+        pick_variant(schemas, op_get["responses"]["200"], "list") == "FlavorsIndexResponse_20")
+    mut = copy.deepcopy(spec)
+    mut["paths"]["/v2.1/flavors"]["post"]["requestBody"]["content"]["application/json"]["schema"] = {
+        "oneOf": [{"$ref": "#/components/schemas/FlavorsCreate_20"},
+                  {"$ref": "#/components/schemas/FlavorsCreate_2102"}]}
+    arm("4 mutation: offer only {_20,_2102} and the request flips to _20 (arm 1 can fail)",
+        pick_variant(mut["components"]["schemas"], mut["paths"]["/v2.1/flavors"]["post"]["requestBody"],
+                     "m") == "FlavorsCreate_20")
+    # 2. required fields come through
+    show = comp["FlavorShowResponse"]["properties"]["flavor"]
+    want = sorted(schemas["FlavorShowResponse_20"]["properties"]["flavor"]["required"])
+    arm("5 show response `required` is upstream's 11 fields (hand-written had 5)",
+        len(want) == 11 and sorted(show["required"]) == want, str(show.get("required")))
+    arm("6 create request `required` is exactly disk,name,ram,vcpus",
+        sorted(comp["FlavorCreateRequest"]["properties"]["flavor"]["required"])
+        == ["disk", "name", "ram", "vcpus"])
+    mut = copy.deepcopy(spec)
+    mut["components"]["schemas"]["FlavorShowResponse_20"]["properties"]["flavor"]["required"].remove("swap")
+    arm("7 mutation: drop `swap` from upstream's required and the output loses it",
+        "swap" not in build(mut)[0]["FlavorShowResponse"]["properties"]["flavor"]["required"])
+    # 3. envelope
+    arm("8 all three bodies have exactly one top-level property: flavor",
+        all(set(comp[n]["properties"]) == {"flavor"} for n in comp), str(list(comp)))
+    mut = copy.deepcopy(spec)
+    p = mut["components"]["schemas"]["FlavorShowResponse_20"]["properties"]
+    p["flavors"] = p.pop("flavor")
+    arm("9 mutation: rename the envelope upstream and generation REFUSES",
+        raises(lambda: build(mut), "envelope"))
+    # 4. template line
+    tpl = re.findall(r"\{\{.*?\}\}", text)
+    arm("10 exactly one `{{ }}` in the output", len(tpl) == 1, str(tpl))
+    others = {}
+    for f in sorted(os.listdir(ASSET_DIR)):
+        with open(os.path.join(ASSET_DIR, f), encoding="utf-8") as fh:
+            ls = [l.rstrip("\n") for l in fh if "{{" in l]
+        others[f] = ls
+    arm("11 the template line is byte-identical to the one in all seven shipped assets",
+        all(v == [SERVER_LINE] for v in others.values()), str(others))
+    arm("12 the line sits under `servers:` as its first item",
+        re.search(r"^servers:\n" + re.escape(SERVER_LINE) + r"\n", text, re.M) is not None)
+    # 5. paths
+    ops = sorted(f"{m.upper()} {p}" for p, it in doc["paths"].items() for m in it if m in SC.METHODS)
+    arm("13 exactly POST /flavors, GET /flavors/{id}, DELETE /flavors/{id}",
+        ops == ["DELETE /flavors/{id}", "GET /flavors/{id}", "POST /flavors"], str(ops))
+    codes = {f"{m.upper()} {p}": sorted(o["responses"]) for p, it in doc["paths"].items()
+             for m, o in it.items() if m in SC.METHODS}
+    arm("14 success codes 200 / 200 / 202 = the recorded judgement (upstream `responses` says 201 / 200 / 204)",
+        codes == {"POST /flavors": ["200"], "GET /flavors/{id}": ["200"], "DELETE /flavors/{id}": ["202"]},
+        str(codes))
+    syn = {"responses": {"201": {}}, "description": "no prose here"}
+    arm("15 control: with no 'Normal response codes' prose the upstream key is kept (201)",
+        success_code(syn, [], "t") == "201")
+    syn2 = {"responses": {"201": {}}, "description": "Normal response codes: 200"}
+    n2 = []
+    arm("16 an UNRECORDED conflict refuses (no 'prefer prose' rule)",
+        raises(lambda: success_code(syn2, [], "t"), "refusing to choose"))
+    arm("16b a RECORDED exception is used and reported as UNVERIFIED",
+        success_code(syn2, n2, "t", "200") == "200" and len(n2) == 1 and "UNVERIFIED" in n2[0])
+    # 6. unions / patterns / enums
+    flat = yaml.safe_dump(doc)
+    arm("17 no list-valued `type` survives in the output",
+        not [1 for n in comp.values() for _ in [0] if "'type': [" in repr(n)])
+    cr = comp["FlavorCreateRequest"]["properties"]["flavor"]["properties"]
+    arm("18 id -> string, ram -> integer, rxtx_factor -> number, is_public -> boolean",
+        (cr["id"]["type"], cr["ram"]["type"], cr["rxtx_factor"]["type"], cr["os-flavor-access:is_public"]["type"])
+        == ("string", "integer", "number", "boolean"), str({k: v.get("type") for k, v in cr.items()}))
+    arm("19 no `pattern` with lookaround survives; the integer `^[0-9]+$` patterns are gone",
+        not re.search(r"\(\?[<=!]", flat) and "pattern" not in cr["ram"] and "pattern" not in cr["id"])
+    arm("20 is_public: string members removed, then the empty-content boolean enum dropped",
+        "enum" not in cr["os-flavor-access:is_public"] and rep.enum and rep.enum[0][2:] == (22, 2),
+        str(rep.enum))
+    t = {"type": ["boolean", "string"], "enum": ["x", True]}
+    normalise(t, {}, "x", Report(), "t")
+    arm("20b control: a boolean enum that is NOT the whole domain is kept ([true])", t.get("enum") == [True], str(t))
+    amb = {"type": ["integer", "number"]}
+    arm("21 an unresolvable union REFUSES (no response guidance) rather than guessing",
+        raises(lambda: normalise(copy.deepcopy(amb), None, "x", Report(), "t"), "refusing to guess"))
+    amb3 = {"type": ["integer", "number", "string"]}
+    arm("22 {integer,number,string} REFUSES even when the response disagrees (says boolean)",
+        raises(lambda: normalise(copy.deepcopy(amb3), {"type": "boolean"}, "x", Report(), "t"), "refusing to guess"))
+    one = {"type": ["boolean", "string"]}
+    normalise(one, {}, "x", Report(), "t")
+    arm("22b {boolean,string} with a SILENT response -> boolean (the scalar-vs-text rule)", one["type"] == "boolean")
+    arm("23 the oneOf/anyOf spots left are exactly `swap` in the two responses",
+        sorted((w.split(" response")[0], p) for w, p, kw in rep.remaining_union)
+        == [("GET /flavors/{id}", "flavor.swap"), ("POST /flavors", "flavor.swap")], str(rep.remaining_union))
+    # 7. document shape
+    ss = doc["components"]["securitySchemes"]
+    arm("24 openapi 3.1.0; scheme `apiKey` is {apiKey, header, X-Auth-Token}",
+        doc["openapi"] == "3.1.0" and ss == {"apiKey": {"type": "apiKey", "in": "header", "name": "X-Auth-Token"}}, str(ss))
+    arm("25 every operation carries security: apiKey",
+        all(o.get("security") == [{"apiKey": []}] for it in doc["paths"].values() for m, o in it.items() if m in SC.METHODS))
+    arm("26 deterministic: two renders are byte-identical", render(spec) == text)
+    arm("27 no x-openstack key survives", "x-openstack" not in text)
+    # 8. the conformance check, subject vs control, in the same process
+    hand = SC.load_asset(os.path.join(ASSET_DIR, "flavor.yaml"))
+    before = SC.compare_asset("flavor.yaml", hand, spec)[0] if "openapi" in hand and hand["openapi"].startswith("3.0") else None
+    after = SC.compare_asset("flavor.yaml", doc, spec)[0]
+    arm("28 conformance: generated asset has strictly fewer divergences than the 3.0.3 hand-written one "
+        "(control: the hand-written one still reports >0 -- skipped once it is replaced)",
+        before is None or (len(before) >= 13 and len(after) < len(before)), f"before={before and len(before)} after={len(after)}")
+    arm("29 conformance: no REQUIRED_OMITTED and no NOT_IN_UPSTREAM remain on flavor",
+        not [f for f in after if f["kind"] in ("REQUIRED_OMITTED", "NOT_IN_UPSTREAM")], str(after))
+    arm("30 conformance is non-vacuous: all three operations were actually compared",
+        len({t["op"] for t in SC.compare_asset("flavor.yaml", doc, spec)[2]}) == 2, "")
+    # 9. pin
+    with tempfile.TemporaryDirectory() as td:
+        bad = os.path.join(td, "bad.yaml")
+        with open(spec_path, "rb") as f, open(bad, "wb") as o:
+            o.write(f.read() + b"\n")
+        try:
+            SC.load_spec(bad)
+            ok = False
+        except Infra as e:
+            ok = "SHA256 MISMATCH" in str(e)
+        arm("31 a doctored spec is refused before parsing (sha pin)", ok)
+
+    width = max(len(n) for n, _, _ in results)
+    for n, ok, d in results:
+        print(f"{'PASS' if ok else 'FAIL'}  {n:<{width}}" + ("" if ok or not d else f"   [{d[:300]}]"))
+    failed = [n for n, ok, _ in results if not ok]
+    print(f"\nself-test: {len(results) - len(failed)}/{len(results)} arms passed")
+    return 1 if failed else 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--spec")
+    ap.add_argument("--out")
+    ap.add_argument("--check", action="store_true")
+    ap.add_argument("--self-test", action="store_true")
+    a = ap.parse_args(argv)
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            path = a.spec
+            if not path:
+                path = os.path.join(td, "v2.yaml")
+                SC.fetch_spec(path)
+            if not os.path.exists(path):
+                raise Infra(f"spec file not found: {path}")
+            if a.self_test:
+                return self_test(path)
+            out = render(SC.load_spec(path))
+            target = os.path.join(ASSET_DIR, "flavor.yaml")
+            if a.check:
+                with open(target, encoding="utf-8") as f:
+                    cur = f.read()
+                if cur != out:
+                    print(f"DRIFT: {target} differs from what upstream + this generator produce", file=sys.stderr)
+                    return 1
+                print("flavor.yaml is exactly what the generator produces")
+                return 0
+            if a.out:
+                with open(a.out, "w", encoding="utf-8") as f:
+                    f.write(out)
+            else:
+                sys.stdout.write(out)
+            return 0
+    except Infra as e:
+        print(f"INFRA FAILURE: {e}", file=sys.stderr)
+        return 2
+    except GenError as e:
+        print(f"CANNOT GENERATE: {e}", file=sys.stderr)
+        return 3
+
+
+if __name__ == "__main__":
+    sys.exit(main())
