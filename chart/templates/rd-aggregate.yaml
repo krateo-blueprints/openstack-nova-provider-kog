@@ -27,6 +27,17 @@ spec:
         requestFieldMapping:
           - inPath: id
             inCustomResource: status.aggregate.id
+      # Upstream declares PUT /os-aggregates/{id} (name and/or availability_zone;
+      # Nova admin-only). Same mapping as get/delete: the path id comes from the
+      # status the create response populated. No find-by verb on purpose: on
+      # oasgen 1.9.0 its query parameters are no longer auto-filled from
+      # same-named spec fields, and a loose match can adopt another tenant's object.
+      - action: update
+        method: PUT
+        path: /os-aggregates/{id}
+        requestFieldMapping:
+          - inPath: id
+            inCustomResource: status.aggregate.id
       - action: delete
         method: DELETE
         path: /os-aggregates/{id}
