@@ -1136,6 +1136,8 @@ def self_test(spec_path):
         finally:
             STATUS_CODE_EXCEPTIONS.update(saved)
 
+    # KEEP arms 00/00b LAST: they only see arms declared before them, so an arm appended below
+    # them escapes the uniqueness check silently.
     names = [n for n, _, _ in results]
 
     def dups(xs):

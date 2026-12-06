@@ -654,6 +654,8 @@ def self_test(spec_path):
     arm("26 engine: matching fragment -> 0 findings; wrong fragment -> NOT_IN_UPSTREAM + REQUIRED_OMITTED",
         not ctx.findings and sorted(f["kind"] for f in ctx2.findings) == ["NOT_IN_UPSTREAM", "REQUIRED_OMITTED"])
 
+    # KEEP arms 00/00b LAST: they only see arms declared before them, so an arm appended below
+    # them escapes the uniqueness check silently.
     # The arm label is the failure report, so it must name exactly one arm. Checked as a PREFIX
     # token ("12", "12b") and as the full text.
     toks = [n.split()[0] for n, _, _ in results]
