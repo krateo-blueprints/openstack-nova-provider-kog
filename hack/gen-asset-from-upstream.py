@@ -127,6 +127,10 @@ STATUS_CODE_EXCEPTIONS = {
     ("delete", "/flavors/{id}"): "202",
     ("post", "/servers/{server_id}/os-volume_attachments"): "200",
     ("delete", "/servers/{server_id}/os-volume_attachments/{volume_id}"): "202",
+    # keypair: what main had (create 201, delete 202). Upstream: key 201 / prose "200, 201";
+    # key 204 / prose "202, 204".
+    ("post", "/os-keypairs"): "201",
+    ("delete", "/os-keypairs/{name}"): "202",
 }
 
 VOLUME_ATTACHMENT = dict(
@@ -146,7 +150,20 @@ VOLUME_ATTACHMENT = dict(
              operation_id="detachVolume", request=None, response=None),
     ],
 )
-ASSETS = {c["name"]: c for c in (FLAVOR, VOLUME_ATTACHMENT)}
+KEYPAIR = dict(
+    name="keypair",
+    envelope="keypair",
+    title="OpenStack Compute (Nova) - Keypairs",
+    ops=[
+        dict(method="post", path="/os-keypairs", operation_id="createKeypair",
+             request="KeypairCreateRequest", response="KeypairCreateResponse"),
+        dict(method="get", path="/os-keypairs/{name}", operation_id="getKeypair",
+             request=None, response="KeypairShowResponse"),
+        dict(method="delete", path="/os-keypairs/{name}", operation_id="deleteKeypair",
+             request=None, response=None),
+    ],
+)
+ASSETS = {c["name"]: c for c in (FLAVOR, VOLUME_ATTACHMENT, KEYPAIR)}
 
 
 # ---------------------------------------------------------------- selection (T1)
@@ -684,7 +701,22 @@ verify_no_request_field_above_microversion_baseline in scripts/validate.py
 keeps them out.
 """
 
-INFOS = {"flavor": FLAVOR_INFO, "volume-attachment": VOLUME_ATTACHMENT_INFO}
+KEYPAIR_INFO = """
+Derived from the upstream Nova OpenAPI (gtema/openstack) by hack/gen-asset-from-upstream.py;
+see the header comment of this file for every transform applied. The rest of this
+description is carried over verbatim from the hand-written asset it replaces.
+
+Hand-crafted OpenAPI 3.0 subset of the Nova v2.1 Compute API covering the
+Keypair lifecycle (create / get / delete). Keypairs are keyed by `name`
+(there is no separate id). If `public_key` is omitted Nova generates a
+keypair and returns the private key in the create response only.
+
+Nova wraps the payload in a `keypair` envelope, so the CR uses
+`spec.keypair.*`. The CRD Kind is `ComputeKeypair` to avoid colliding with
+the `keypair` property crdgen derives from the envelope.
+"""
+
+INFOS = {"flavor": FLAVOR_INFO, "volume-attachment": VOLUME_ATTACHMENT_INFO, "keypair": KEYPAIR_INFO}
 
 
 # ------------------------------------------------------------------- self-test
