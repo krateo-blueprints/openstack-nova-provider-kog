@@ -278,6 +278,8 @@ class Report:
     def __init__(self):
         self.union, self.pattern, self.enum = [], [], []
         self.remaining_union, self.untyped = [], []
+        self.picked = []        # (where, path, pick, reason): recorded per-field union judgements
+        self.alt_lost, self.patprops, self.nullable_kept = [], [], []
         self.tuple = []         # (where, path): one-element prefixItems tuples rewritten to `items`
         self.strip = []         # (where, path, keyword, value): response-side validation removed
         self.dropped = []      # (where, path, keyword, reason): every keyword we removed or rewrote
@@ -297,6 +299,73 @@ def _keep_enum(vals, typ):
         if ok(v) and v not in out:
             out.append(v)
     return out
+
+
+# Per-field JUDGEMENTS where a type union cannot be settled from the schema alone. Keyed by
+# (where, path) exactly as printed in the header. Each carries its reason; none is derived.
+UNION_PICK = {
+    # upstream: `type: [integer, string]`. The generic rule picks the non-string member (right for
+    # `ram`, `min_count`), which for a flavor REFERENCE would exclude every non-numeric flavor id:
+    # Nova flavor ids are strings ("1", or a UUID), and the integer spelling is only the same value
+    # written as a number.
+    ("POST /servers request", "server.flavorRef"): (
+        "string", "a flavor id is a string (UUID or '1'); integer-only would exclude non-numeric ids"),
+}
+# Request-side unions that contain `null` and where Nova DOES accept null, kept as `nullable: true`
+# (what the hand-written document had and scripts/validate.py's boot_index screen protects). The
+# general rule drops null on requests ("omit the field instead"); this list is the exception, per field.
+NULLABLE_KEEP = {
+    ("POST /servers request", "server.block_device_mapping_v2[].boot_index"):
+        "Nova accepts null for legacy-API compatibility (its own NOTE); -1 means 'never boot from it'",
+}
+STRING_ONLY = ("minLength", "maxLength", "pattern")
+IPFMT = {"ipv4", "ipv6"}
+
+
+def _branch_type(b):
+    """The single JSON type a oneOf branch stands for, or None when it cannot be told."""
+    if not isinstance(b, dict):
+        return None
+    t = b.get("type")
+    if isinstance(t, str):
+        return t
+    if t is None and (b.get("format") in IPFMT or isinstance(b.get("const"), str)):
+        return "string"   # a format-only/const branch can only be satisfied by a string
+    return None
+
+
+def collapse_alternatives(node, path, rep, where):
+    """oneOf/anyOf whose branches can each be given ONE json type (K8S-UNION, same family as
+    `type: [a, b]`). Same type everywhere -> that type, branch-specific keywords dropped. `{string, X}`
+    with one non-string X -> the X branch (upstream's string member is the same value spelled as text
+    or the empty-string 'absent' marker). Anything else is left and listed."""
+    for kw in ("oneOf", "anyOf"):
+        br = node.get(kw)
+        if not (isinstance(br, list) and len(br) >= 2):
+            continue
+        types = [_branch_type(b) for b in br]
+        if any(t is None for t in types):
+            continue
+        uniq = sorted(set(types))
+        if len(uniq) == 1:
+            pick, chosen = uniq[0], {"type": uniq[0]}
+            lost = sorted({k for b in br for k in b if k != "type"})
+        elif "string" in uniq and len(uniq) == 2 and where.endswith(" request"):
+            # REQUEST side only. On a response the string member is often a real value Nova returns
+            # (swap "" , server.image "" for a boot-from-volume server), and picking the other type
+            # would make the status schema refuse it (the server.image failure). Those are left as
+            # upstream wrote them and listed.
+            pick = [t for t in uniq if t != "string"][0]
+            chosen = copy.deepcopy(br[types.index(pick)])
+            lost = sorted({k for b in br if _branch_type(b) == "string" for k in b})
+        else:
+            continue
+        del node[kw]
+        node.update(chosen)
+        rep.union.append((where, path, [kw + " " + t for t in types], pick))
+        rep.dropped.append((where, path, kw, "K8S-UNION"))
+        rep.alt_lost.append((where, path, kw, lost))
+        return
 
 
 def normalise(node, guide, path, rep, where):
@@ -343,7 +412,12 @@ def normalise(node, guide, path, rep, where):
         else:
             gt = guide.get("type") if isinstance(guide, dict) else None
             non_string = [t for t in ts if t != "string"]
-            if isinstance(gt, str) and gt in ts:
+            if (where, path) in UNION_PICK:
+                pick = UNION_PICK[(where, path)][0]
+                if pick not in ts:
+                    raise GenError(f"{where} {path}: UNION_PICK says {pick} but the union is {ts}")
+                rep.picked.append((where, path, pick, UNION_PICK[(where, path)][1]))
+            elif isinstance(gt, str) and gt in ts:
                 pick = gt
             elif "string" in ts and len(non_string) == 1:
                 # The response is silent (upstream leaves is_public/rxtx_factor untyped `{}`) and the
@@ -353,11 +427,21 @@ def normalise(node, guide, path, rep, where):
             else:
                 raise GenError(f"{where} {path}: type union {node['type']} is not settled by the "
                                f"response schema (it says {gt!r}); refusing to guess")
+        had_null = "null" in node["type"]
         rep.union.append((where, path, list(node["type"]), pick))
         rep.dropped.append((where, path, "type", "K8S-UNION"))
         node["type"] = pick
+        if had_null and (where, path) in NULLABLE_KEEP:
+            node["nullable"] = True
+            rep.nullable_kept.append((where, path, NULLABLE_KEEP[(where, path)]))
         ts = [pick]
     typ = ts[0] if len(ts) == 1 else None
+    if typ is not None and typ != "string":
+        for kw in ("minLength", "maxLength"):
+            if kw in node:
+                rep.pattern.append((where, path, node[kw], f"{kw}: type is {typ}"))
+                rep.dropped.append((where, path, kw, "K8S-UNION"))
+                del node[kw]
     if "pattern" in node:
         if typ is not None and typ != "string":
             rep.pattern.append((where, path, node["pattern"], f"type is {typ}"))
@@ -378,6 +462,19 @@ def normalise(node, guide, path, rep, where):
             # add a CRD constraint with no content.
             rep.dropped.append((where, path, "enum", "K8S-UNION"))
             del node["enum"]
+    pp = node.get("patternProperties")
+    if (isinstance(pp, dict) and len(pp) == 1 and "properties" not in node
+            and node.get("additionalProperties") in (False, None)):
+        (rx, sub), = pp.items()
+        if node.get("additionalProperties") is False:
+            rep.dropped.append((where, path, "additionalProperties", "K8S-PATTERNPROPS"))
+        node["additionalProperties"] = sub
+        del node["patternProperties"]
+        rep.patprops.append((where, path, rx))
+        rep.dropped.append((where, path, "patternProperties", "K8S-PATTERNPROPS"))
+    if isinstance(node.get("additionalProperties"), dict):
+        normalise(node["additionalProperties"], None, path + "{}", rep, where)
+    collapse_alternatives(node, path, rep, where)
     for kw in ("oneOf", "anyOf"):
         if kw in node:
             rep.remaining_union.append((where, path, kw))
@@ -738,6 +835,18 @@ def render(spec, cfg):
     w(f"# T2 type unions collapsed to a single type: {len(rep.union)}\n")
     for where, p, old, new in rep.union:
         w(f"#     {where} {p}: {'|'.join(old)} -> {new}\n")
+    w(f"# T2a per-field union JUDGEMENTS (UNION_PICK; not derived): {len(rep.picked)}\n")
+    for wh, pa, pick, why in rep.picked:
+        w(f"#     {wh} {pa}: {pick} -- {why}\n")
+    w(f"# T2d oneOf/anyOf collapsed by branch type; keywords of the dropped branches: {len(rep.alt_lost)}\n")
+    for wh, pa, kw, lost in rep.alt_lost:
+        w(f"#     {wh} {pa}: {kw}; dropped {', '.join(lost) or '-'}\n")
+    w(f"# T2e patternProperties (one key regex, no `properties`) -> additionalProperties; the KEY regex is lost: {len(rep.patprops)}\n")
+    for wh, pa, rx in rep.patprops:
+        w(f"#     {wh} {pa}: {rx}\n")
+    w(f"# T2f request-side null KEPT as `nullable: true` (NULLABLE_KEEP): {len(rep.nullable_kept)}\n")
+    for wh, pa, why in rep.nullable_kept:
+        w(f"#     {wh} {pa}: {why}\n")
     nullable = [(wh, pa) for wh, pa, old, new in rep.union if "response" in wh and
                 any(o == "null" or o.endswith(" null") for o in old)]
     w(f"# NULLABLE UPSTREAM, NARROWED, response side: {len(nullable)}\n")
@@ -1099,6 +1208,58 @@ def self_test(spec_path):
     arm("22i control: a one-element tuple WITHOUT maxItems 1 REFUSES",
         raises(lambda: normalise({"type": "array", "items": {}, "prefixItems": [{"type": "string"}]},
                                  {}, "x", Report(), "t"), "prefixItems"))
+    def norm(node, where="t request", path="x", guide=None):
+        r = Report()
+        n = copy.deepcopy(node)
+        normalise(n, guide, path, r, where)
+        return n, r
+
+    n1, r1 = norm({"oneOf": [{"format": "uuid", "type": "string"}, {"maxLength": 0, "type": "string"}]})
+    arm("22j oneOf of two string branches collapses to type string, branch keywords dropped and listed (subject)",
+        n1 == {"type": "string"} and r1.alt_lost and set(r1.alt_lost[0][3]) == {"format", "maxLength"}, str(n1))
+    n2, _ = norm({"oneOf": [{"type": "array", "items": {"type": "string"}}, {"type": "string"}]})
+    arm("22k oneOf [array, string] on a REQUEST picks the array branch", n2.get("type") == "array" and "oneOf" not in n2, str(n2))
+    n3, _ = norm({"oneOf": [{"type": "array", "items": {"type": "string"}}, {"type": "string"}]}, where="t response")
+    arm("22l control: the same oneOf on a RESPONSE is left alone (22k can fail)", "oneOf" in n3, str(n3))
+    n4, _ = norm({"oneOf": [{"format": "ipv4"}, {"format": "ipv6"}]})
+    arm("22m oneOf of format-only ipv4/ipv6 branches is a string", n4 == {"type": "string"}, str(n4))
+    n5, _ = norm({"oneOf": [{"type": "integer"}, {"type": "array"}]})
+    arm("22n control: oneOf [integer, array] (no string member) is left alone", "oneOf" in n5, str(n5))
+    n6, _ = norm({"type": ["integer", "string"], "minLength": 1, "maxLength": 9})
+    arm("22o a non-string pick drops the string-only keywords it cannot carry (no `integer minLength`)",
+        n6 == {"type": "integer"}, str(n6))
+    n7, _ = norm({"type": ["integer", "string"], "minLength": 1}, path="server.flavorRef", where="POST /servers request")
+    arm("22p UNION_PICK: flavorRef is a string with its keywords kept", n7 == {"type": "string", "minLength": 1}, str(n7))
+    n8, _ = norm({"type": ["integer", "string"], "minLength": 1}, path="server.other", where="POST /servers request")
+    arm("22q control: the same union at any other path takes the generic pick (22p can fail)", n8.get("type") == "integer", str(n8))
+    n9, r9 = norm({"type": "object", "additionalProperties": False, "patternProperties": {"^a$": {"type": "string"}}})
+    arm("22r one patternProperties entry becomes additionalProperties; the key regex is recorded as lost",
+        n9 == {"type": "object", "additionalProperties": {"type": "string"}} and r9.patprops == [("t request", "x", "^a$")], str(n9))
+    n10, _ = norm({"type": "object", "patternProperties": {"^a$": {"type": "string"}, "^b$": {"type": "integer"}}})
+    arm("22s control: two patternProperties entries are left alone", "patternProperties" in n10, str(n10))
+    n11, r11 = norm({"type": ["integer", "null", "string"]}, path="server.block_device_mapping_v2[].boot_index",
+                    where="POST /servers request")
+    arm("22t NULLABLE_KEEP: boot_index keeps `nullable: true`", n11 == {"type": "integer", "nullable": True} and r11.nullable_kept, str(n11))
+    n12, _ = norm({"type": ["integer", "null", "string"]}, path="server.other", where="POST /servers request")
+    arm("22u control: the same union elsewhere does NOT get nullable (22t can fail)", "nullable" not in n12, str(n12))
+    # POST /servers MUST stay 202. The oasgen warning that corroborates it would DISAPPEAR if the
+    # structured key (201) were used, which reads as progress and is a regression; no other
+    # instrument sees it. The arm reads the BUILT paths, not the table.
+    def server_post_code(sp):
+        paths_ = build(sp, SERVER)[1]
+        return sorted(c for c in paths_["/servers"]["post"]["responses"] if str(c).startswith("2"))
+
+    arm("22v POST /servers is generated at '202' (subject), and its evidence says corroborated",
+        server_post_code(spec) == ["202"]
+        and STATUS_CODE_EXCEPTIONS[("post", "/servers")][1].startswith("corroborated"), str(server_post_code(spec)))
+    _saved = STATUS_CODE_EXCEPTIONS[("post", "/servers")]
+    STATUS_CODE_EXCEPTIONS[("post", "/servers")] = ("201", "x")
+    try:
+        mutated = server_post_code(spec)
+    finally:
+        STATUS_CODE_EXCEPTIONS[("post", "/servers")] = _saved
+    arm("22w control: changing the recorded entry to 201 IS visible to 22v's read (22v can fail)",
+        mutated == ["201"], str(mutated))
     arm("23 the oneOf/anyOf spots left are exactly `swap` in the two responses",
         sorted((w.split(" response")[0], p) for w, p, kw in rep.remaining_union)
         == [("GET /flavors/{id}", "flavor.swap"), ("POST /flavors", "flavor.swap")], str(rep.remaining_union))

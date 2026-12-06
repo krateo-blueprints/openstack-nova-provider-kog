@@ -8,11 +8,17 @@
 # T2 reason: a CRD field cannot be multi-typed (Kubernetes structural schemas forbid a union
 #    `type`; believed, crdgen says so at v0.6.0). Consequence: upstream accepts e.g. `ram` as integer
 #    OR string; this CRD now REJECTS the string. OpenAPI 3.1 itself would have allowed the union.
-# T2 type unions collapsed to a single type: 29
+# T2 type unions collapsed to a single type: 40
+#     POST /servers request OS-SCH-HNT:scheduler_hints.build_near_host_ip: oneOf string|oneOf string -> string
 #     POST /servers request OS-SCH-HNT:scheduler_hints.different_cell: array|string -> array
+#     POST /servers request OS-SCH-HNT:scheduler_hints.different_host: oneOf array|oneOf string -> array
+#     POST /servers request OS-SCH-HNT:scheduler_hints.group: oneOf array|oneOf string -> array
 #     POST /servers request OS-SCH-HNT:scheduler_hints.query: object|string -> object
 #     POST /servers request OS-SCH-HNT:scheduler_hints.same_host: array|string -> array
+#     POST /servers request os:scheduler_hints.build_near_host_ip: oneOf string|oneOf string -> string
 #     POST /servers request os:scheduler_hints.different_cell: array|string -> array
+#     POST /servers request os:scheduler_hints.different_host: oneOf array|oneOf string -> array
+#     POST /servers request os:scheduler_hints.group: oneOf array|oneOf string -> array
 #     POST /servers request os:scheduler_hints.query: object|string -> object
 #     POST /servers request os:scheduler_hints.same_host: array|string -> array
 #     POST /servers request server.block_device_mapping[].delete_on_termination: boolean|string -> boolean
@@ -21,9 +27,11 @@
 #     POST /servers request server.block_device_mapping_v2[].delete_on_termination: boolean|string -> boolean
 #     POST /servers request server.block_device_mapping_v2[].volume_size: integer|string -> integer
 #     POST /servers request server.config_drive: boolean|string -> boolean
-#     POST /servers request server.flavorRef: integer|string -> integer
+#     POST /servers request server.flavorRef: integer|string -> string
+#     POST /servers request server.imageRef: oneOf string|oneOf string -> string
 #     POST /servers request server.max_count: integer|string -> integer
 #     POST /servers request server.min_count: integer|string -> integer
+#     POST /servers request server.networks[].fixed_ip: oneOf string|oneOf string -> string
 #     POST /servers request server.networks[].port: null|string -> string
 #     POST /servers request server.return_reservation_id: boolean|string -> boolean
 #     POST /servers response 202 <root>: oneOf of 2 object shapes -> one object with properties reservation_id+server (exclusivity and per-branch `required` dropped)
@@ -34,10 +42,33 @@
 #     GET /servers/{id} response 200 server.OS-EXT-STS:vm_state: null|string -> string
 #     GET /servers/{id} response 200 server.OS-SRV-USG:launched_at: null|string -> string
 #     GET /servers/{id} response 200 server.OS-SRV-USG:terminated_at: null|string -> string
+#     GET /servers/{id} response 200 server.accessIPv4: oneOf string|oneOf string -> string
+#     GET /servers/{id} response 200 server.accessIPv6: oneOf string|oneOf string -> string
+#     GET /servers/{id} response 200 server.addresses{}[].addr: oneOf string|oneOf string -> string
 #     GET /servers/{id} response 200 server.config_drive: null|string -> string
 #     GET /servers/{id} response 200 server.key_name: null|string -> string
 #     GET /servers/{id} response 200 server.name: null|string -> string
 #     GET /servers/{id} response 200 server.progress: null|number -> number
+# T2a per-field union JUDGEMENTS (UNION_PICK; not derived): 1
+#     POST /servers request server.flavorRef: string -- a flavor id is a string (UUID or '1'); integer-only would exclude non-numeric ids
+# T2d oneOf/anyOf collapsed by branch type; keywords of the dropped branches: 11
+#     POST /servers request OS-SCH-HNT:scheduler_hints.build_near_host_ip: oneOf; dropped format
+#     POST /servers request OS-SCH-HNT:scheduler_hints.different_host: oneOf; dropped format, type
+#     POST /servers request OS-SCH-HNT:scheduler_hints.group: oneOf; dropped format, type
+#     POST /servers request os:scheduler_hints.build_near_host_ip: oneOf; dropped format
+#     POST /servers request os:scheduler_hints.different_host: oneOf; dropped format, type
+#     POST /servers request os:scheduler_hints.group: oneOf; dropped format, type
+#     POST /servers request server.imageRef: oneOf; dropped format, maxLength
+#     POST /servers request server.networks[].fixed_ip: oneOf; dropped format
+#     GET /servers/{id} response 200 server.accessIPv4: oneOf; dropped const, format
+#     GET /servers/{id} response 200 server.accessIPv6: oneOf; dropped const, format
+#     GET /servers/{id} response 200 server.addresses{}[].addr: oneOf; dropped format
+# T2e patternProperties (one key regex, no `properties`) -> additionalProperties; the KEY regex is lost: 3
+#     POST /servers request server.metadata: ^[a-zA-Z0-9-_:. ]{1,255}$
+#     GET /servers/{id} response 200 server.addresses: ^.*$
+#     GET /servers/{id} response 200 server.metadata: ^.+$
+# T2f request-side null KEPT as `nullable: true` (NULLABLE_KEEP): 1
+#     POST /servers request server.block_device_mapping_v2[].boot_index: Nova accepts null for legacy-API compatibility (its own NOTE); -1 means 'never boot from it'
 # NULLABLE UPSTREAM, NARROWED, response side: 11
 #    Upstream allows `null` here and Nova does return it (e.g. an unset availability_zone, an
 #    undeleted aggregate's deleted_at). The schema now says a non-null type, so a status write of
@@ -56,11 +87,13 @@
 #     GET /servers/{id} response 200 server.name
 #     GET /servers/{id} response 200 server.progress
 # T2b one-element tuples (prefixItems + maxItems 1) rewritten to `items`: 0
-# T3 patterns dropped: 5
+# T3 patterns dropped: 7
 #     POST /servers request server.block_device_mapping[].volume_size: type is integer
 #     POST /servers request server.block_device_mapping_v2[].boot_index: type is integer
 #     POST /servers request server.block_device_mapping_v2[].volume_size: type is integer
+#     POST /servers request server.max_count: minLength: type is integer
 #     POST /servers request server.max_count: type is integer
+#     POST /servers request server.min_count: minLength: type is integer
 #     POST /servers request server.min_count: type is integer
 # T4 enums narrowed: 6
 #     POST /servers request server.block_device_mapping[].delete_on_termination: 22 -> 2 members
@@ -71,17 +104,7 @@
 #     GET /servers/{id} response 200 server.config_drive: 4 -> 3 members
 # T5 success code: upstream contradicts itself; recorded per policy (follow upstream prose), evidence per entry: 1
 #     POST /servers: upstream's structured `responses` key says 201, its prose says '202'; recorded 202 (policy: follow upstream's prose); evidence: corroborated: independent of upstream (oasgen warning fires one-to-one on this create only, five controls; Nova returns 202 Accepted); prose says 202
-# left as upstream wrote them -- oneOf/anyOf: 11
-#     POST /servers request OS-SCH-HNT:scheduler_hints.build_near_host_ip: oneOf
-#     POST /servers request OS-SCH-HNT:scheduler_hints.different_host: oneOf
-#     POST /servers request OS-SCH-HNT:scheduler_hints.group: oneOf
-#     POST /servers request os:scheduler_hints.build_near_host_ip: oneOf
-#     POST /servers request os:scheduler_hints.different_host: oneOf
-#     POST /servers request os:scheduler_hints.group: oneOf
-#     POST /servers request server.imageRef: oneOf
-#     POST /servers request server.networks[].fixed_ip: oneOf
-#     GET /servers/{id} response 200 server.accessIPv4: oneOf
-#     GET /servers/{id} response 200 server.accessIPv6: oneOf
+# left as upstream wrote them -- oneOf/anyOf: 1
 #     GET /servers/{id} response 200 server.image: oneOf
 # left as upstream wrote them -- untyped `{}` properties: 2
 #     POST /servers request server.block_device_mapping[].no_device
@@ -113,7 +136,7 @@
 #     GET /servers/{id} response 200 server.user_id: maxLength=255
 # FORMAT accounting (every `format` carried; none is claimed to be enforced):
 #   A numeric, emitted by oasgen, SHAPES the CRD: none
-#   B measured INERT end to end (uuid: no `format=` on any field derived from our document in the guard fingerprint at 0.54.1 and 0.98.0; oasgen's own scaffolding does carry format, so the guard prints it): uuid x10
+#   B measured INERT end to end (uuid: no `format=` on any field derived from our document in the guard fingerprint at 0.54.1 and 0.98.0; oasgen's own scaffolding does carry format, so the guard prints it): uuid x14
 #   C carried but UNMEASURED; oasgen emits no non-numeric format per its source at main, unmeasured at the floor, the shape guard on this asset's PR shows any that does: base64 x2, date-time x5, ipv4 x1, ipv6 x1, name x6, uri x3
 #   In our pipeline a request `pattern`/bound/enum reaches the CRD (admission validation); a `format` does not (documentation).
 # unexplained drops: 0 (generation refuses on any; see audit_drops)
@@ -167,9 +190,6 @@ components:
                 and a cidr (`os:scheduler_hints.cidr`).
                 It is available when `SimpleCIDRAffinityFilter` is available
                 on cloud side.
-              oneOf:
-              - format: ipv4
-              - format: ipv6
               type: string
             cidr:
               description: |-
@@ -195,13 +215,10 @@ components:
                 A list of server UUIDs or a server UUID.
                 Schedule the server on a different host from a set of servers.
                 It is available when `DifferentHostFilter` is available on cloud side.
-              oneOf:
-              - items:
-                  format: uuid
-                  type: string
-                type: array
-              - format: uuid
+              items:
+                format: uuid
                 type: string
+              type: array
             group:
               description: |-
                 The server group UUID. Schedule the server according to a policy of
@@ -210,13 +227,10 @@ components:
                 It is available when `ServerGroupAffinityFilter`,
                 `ServerGroupAntiAffinityFilter`, `ServerGroupSoftAntiAffinityWeigher`,
                 `ServerGroupSoftAffinityWeigher` are available on cloud side.
-              oneOf:
-              - items:
-                  format: uuid
-                  type: string
-                type: array
-              - format: uuid
+              items:
+                format: uuid
                 type: string
+              type: array
             query:
               description: |-
                 Schedule the server by using a custom filter in JSON format.
@@ -277,9 +291,6 @@ components:
                 and a cidr (`os:scheduler_hints.cidr`).
                 It is available when `SimpleCIDRAffinityFilter` is available
                 on cloud side.
-              oneOf:
-              - format: ipv4
-              - format: ipv6
               type: string
             cidr:
               description: |-
@@ -305,13 +316,10 @@ components:
                 A list of server UUIDs or a server UUID.
                 Schedule the server on a different host from a set of servers.
                 It is available when `DifferentHostFilter` is available on cloud side.
-              oneOf:
-              - items:
-                  format: uuid
-                  type: string
-                type: array
-              - format: uuid
+              items:
+                format: uuid
                 type: string
+              type: array
             group:
               description: |-
                 The server group UUID. Schedule the server according to a policy of
@@ -320,13 +328,10 @@ components:
                 It is available when `ServerGroupAffinityFilter`,
                 `ServerGroupAntiAffinityFilter`, `ServerGroupSoftAntiAffinityWeigher`,
                 `ServerGroupSoftAffinityWeigher` are available on cloud side.
-              oneOf:
-              - items:
-                  format: uuid
-                  type: string
-                type: array
-              - format: uuid
+              items:
+                format: uuid
                 type: string
+              type: array
             query:
               description: |-
                 Schedule the server by using a custom filter in JSON format.
@@ -472,6 +477,7 @@ components:
                 additionalProperties: false
                 properties:
                   boot_index:
+                    nullable: true
                     type: integer
                   connection_info:
                     maxLength: 16777215
@@ -542,18 +548,14 @@ components:
                 The flavor reference, as an ID (including a UUID) or full URL,
                 for the flavor for your server instance.
               minLength: 1
-              type: integer
+              type: string
             imageRef:
               description: |-
                 The UUID of the image to use for your server instance.
                 This is not required in case of boot from volume.
                 In all other cases it is required and must be a valid UUID
                 otherwise API will return 400.
-              oneOf:
-              - format: uuid
-                type: string
-              - maxLength: 0
-                type: string
+              type: string
             key_name:
               description: |-
                 A target cell name. Schedule the server in a host in the cell specified.
@@ -564,21 +566,17 @@ components:
               minLength: 1
               type: string
             max_count:
-              minLength: 1
               minimum: 1
               type: integer
             metadata:
-              additionalProperties: false
+              additionalProperties:
+                maxLength: 255
+                type: string
               description: |-
                 Metadata key and value pairs. The maximum size of the metadata key and value is
                 255 bytes each.
-              patternProperties:
-                ^[a-zA-Z0-9-_:. ]{1,255}$:
-                  maxLength: 255
-                  type: string
               type: object
             min_count:
-              minLength: 1
               minimum: 1
               type: integer
             name:
@@ -638,9 +636,6 @@ components:
                       and a cidr (`os:scheduler_hints.cidr`).
                       It is available when `SimpleCIDRAffinityFilter` is available
                       on cloud side.
-                    oneOf:
-                    - format: ipv4
-                    - format: ipv6
                     type: string
                   port:
                     format: uuid
@@ -864,55 +859,44 @@ components:
               description: |-
                 IPv4 address that should be used to access this server. May be
                 automatically set by the provider.
-              oneOf:
-              - const: ''
-              - format: ipv4
               type: string
             accessIPv6:
               description: |-
                 IPv6 address that should be used to access this server. May be
                 automatically set by the provider.
-              oneOf:
-              - const: ''
-              - format: ipv6
               type: string
             addresses:
-              additionalProperties: false
+              additionalProperties:
+                items:
+                  additionalProperties: false
+                  properties:
+                    OS-EXT-IPS-MAC:mac_addr:
+                      format: mac-address
+                      type: string
+                    OS-EXT-IPS:type:
+                      enum:
+                      - fixed
+                      - floating
+                      type: string
+                    addr:
+                      type: string
+                    version:
+                      enum:
+                      - 4
+                      - 6
+                      type: number
+                  required:
+                  - OS-EXT-IPS-MAC:mac_addr
+                  - OS-EXT-IPS:type
+                  - addr
+                  - version
+                  type: object
+                type: array
               description: |-
                 The addresses for the server. Servers with status `BUILD` hide their
                 addresses information.
                 This view is not updated immediately.
                 Please consult with OpenStack Networking API for up-to-date information.
-              patternProperties:
-                ^.*$:
-                  items:
-                    additionalProperties: false
-                    properties:
-                      OS-EXT-IPS-MAC:mac_addr:
-                        format: mac-address
-                        type: string
-                      OS-EXT-IPS:type:
-                        enum:
-                        - fixed
-                        - floating
-                        type: string
-                      addr:
-                        oneOf:
-                        - format: ipv4
-                        - format: ipv6
-                        type: string
-                      version:
-                        enum:
-                        - 4
-                        - 6
-                        type: number
-                    required:
-                    - OS-EXT-IPS-MAC:mac_addr
-                    - OS-EXT-IPS:type
-                    - addr
-                    - version
-                    type: object
-                  type: array
               type: object
             config_drive:
               description: |-
@@ -1070,13 +1054,11 @@ components:
                 type: object
               type: array
             metadata:
-              additionalProperties: false
+              additionalProperties:
+                type: string
               description: |-
                 A dictionary of metadata key-and-value pairs, which is maintained for backward
                 compatibility.
-              patternProperties:
-                ^.+$:
-                  type: string
               type: object
             name:
               description: The server name.

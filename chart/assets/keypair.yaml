@@ -9,6 +9,10 @@
 #    `type`; believed, crdgen says so at v0.6.0). Consequence: upstream accepts e.g. `ram` as integer
 #    OR string; this CRD now REJECTS the string. OpenAPI 3.1 itself would have allowed the union.
 # T2 type unions collapsed to a single type: 0
+# T2a per-field union JUDGEMENTS (UNION_PICK; not derived): 0
+# T2d oneOf/anyOf collapsed by branch type; keywords of the dropped branches: 0
+# T2e patternProperties (one key regex, no `properties`) -> additionalProperties; the KEY regex is lost: 0
+# T2f request-side null KEPT as `nullable: true` (NULLABLE_KEEP): 0
 # NULLABLE UPSTREAM, NARROWED, response side: 0
 # T2b one-element tuples (prefixItems + maxItems 1) rewritten to `items`: 0
 # T3 patterns dropped: 0
