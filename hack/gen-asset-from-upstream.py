@@ -35,7 +35,8 @@ WHAT IS TRANSFORMED, each counted and written into the generated file's header:
                          (`^[0-9]+$` on an integer) or when it is not RE2 (lookaround:
                          the API server compiles CRD patterns as RE2 and refuses the
                          whole CRD otherwise; oasgen would also warn -> schemaWarning).
-  T4 enum                enum members of the wrong collapsed type are removed.
+  T4 enum                enum members of the wrong collapsed type are removed; an enum that
+                         is then the whole boolean domain is dropped (it constrains nothing).
   T5 success code        upstream's structured `responses:` keys (201, 204) CONTRADICT its
                          own prose ("Normal response codes: 200" / "202"), so upstream has
                          no single answer. This is NOT a derivation rule: the two recorded
@@ -213,6 +214,10 @@ def normalise(node, guide, path, rep, where):
         if kept != node["enum"]:
             rep.enum.append((where, path, len(node["enum"]), len(kept)))
             node["enum"] = kept
+        if typ == "boolean" and set(map(repr, node["enum"])) == {"True", "False"}:
+            # `enum: [false, true]` on a boolean says nothing the type does not; emitting it would
+            # add a CRD constraint with no content.
+            del node["enum"]
     for kw in ("oneOf", "anyOf"):
         if kw in node:
             rep.remaining_union.append((where, path, kw))
@@ -500,8 +505,12 @@ def self_test(spec_path):
         == ("string", "integer", "number", "boolean"), str({k: v.get("type") for k, v in cr.items()}))
     arm("19 no `pattern` with lookaround survives; the integer `^[0-9]+$` patterns are gone",
         not re.search(r"\(\?[<=!]", flat) and "pattern" not in cr["ram"] and "pattern" not in cr["id"])
-    arm("20 is_public enum narrowed to booleans only",
-        cr["os-flavor-access:is_public"]["enum"] == [False, True], str(cr["os-flavor-access:is_public"].get("enum")))
+    arm("20 is_public: string members removed, then the empty-content boolean enum dropped",
+        "enum" not in cr["os-flavor-access:is_public"] and rep.enum and rep.enum[0][2:] == (22, 2),
+        str(rep.enum))
+    t = {"type": ["boolean", "string"], "enum": ["x", True]}
+    normalise(t, {}, "x", Report(), "t")
+    arm("20b control: a boolean enum that is NOT the whole domain is kept ([true])", t.get("enum") == [True], str(t))
     amb = {"type": ["integer", "number"]}
     arm("21 an unresolvable union REFUSES (no response guidance) rather than guessing",
         raises(lambda: normalise(copy.deepcopy(amb), None, "x", Report(), "t"), "refusing to guess"))

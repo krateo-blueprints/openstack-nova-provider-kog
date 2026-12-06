@@ -83,28 +83,12 @@ DEFAULT_RE = re.compile(r"(?:^| )default=(.*?)(?= (?:%s)=|$)" % _KW_ALT)
 # refusal message prints the exact hash and diff to record.
 ACKS = {
     ('platform', '0.98.0', '0.98.0'): {
-        "patch_sha256": "b13cb8f94ab2ea634f5abb2b464e91ef4dc42767a31cbbc183454088fe5e6e3f",
-        "finding": "ComputeVolumeAttachment enabled by default (2026-11-30, Diego's decision, "
-                   "arm re-run green at 0.98.0 with the dotted identifier): 38 lines ADDED, 0 "
-                   "changed, 0 removed. 26 are the new resource CRD (v2-1), 12 its "
-                   "Configuration CRD (v1alpha1). Default render goes 12 -> 14 CRDs, "
-                   "266 -> 304 constrained fields.",
-        "default_class": "the one default is "
-                         "ComputeVolumeAttachmentConfiguration spec.authentication.apiKey.header "
-                         "= 'X-Auth-Token', the SAME default every other Configuration kind "
-                         "already carries; it materialises onto the credential header name only.",
+        "patch_sha256": "fe57f7cb173efd742daeef102d80e408479083d919775518b182e42ee490bd2f",
+        "finding": "ComputeFlavor derived from upstream's Nova spec (hack/gen-asset-from-upstream.py), APPROVED BY DIEGO 2026-12-06 after the added constraints were enumerated to him: ram>=1, vcpus>=1, disk>=0, swap>=0, name and id 1-255 chars, rxtx_factor maximum. They are upstream's own request-validator bounds (Nova's own), so they reject only what Nova would reject, now at admission with a clear message. The guard shows 8 changed fields, 0 added, 0 removed, 0 type changes, 304 fields. Beyond the enumerated list the diff also carries (same class, from the same validator, NOT individually enumerated to Diego): minimum=0 on OS-FLV-EXT-DATA:ephemeral and maximum=2147483647 on the five integer fields. This ACK replaces the earlier ComputeVolumeAttachment entry, whose diff is already in main's baseline.",
     },
     ('floor', '0.54.1', '0.54.1'): {
-        "patch_sha256": "b13cb8f94ab2ea634f5abb2b464e91ef4dc42767a31cbbc183454088fe5e6e3f",
-        "finding": "ComputeVolumeAttachment enabled by default (2026-11-30, Diego's decision, "
-                   "arm re-run green at 0.98.0 with the dotted identifier): 38 lines ADDED, 0 "
-                   "changed, 0 removed. 26 are the new resource CRD (v2-1), 12 its "
-                   "Configuration CRD (v1alpha1). Default render goes 12 -> 14 CRDs, "
-                   "266 -> 304 constrained fields.",
-        "default_class": "the one default is "
-                         "ComputeVolumeAttachmentConfiguration spec.authentication.apiKey.header "
-                         "= 'X-Auth-Token', the SAME default every other Configuration kind "
-                         "already carries; it materialises onto the credential header name only.",
+        "patch_sha256": "090486f96e426d9687f53eb5f110505d55216c20c20a220e0db8deef2d39476d",
+        "finding": "ComputeFlavor derived from upstream's Nova spec (hack/gen-asset-from-upstream.py), APPROVED BY DIEGO 2026-12-06 after the added constraints were enumerated to him: ram>=1, vcpus>=1, disk>=0, swap>=0, name and id 1-255 chars, rxtx_factor maximum. They are upstream's own request-validator bounds (Nova's own), so they reject only what Nova would reject, now at admission with a clear message. The guard shows 8 changed fields, 0 added, 0 removed, 0 type changes, 304 fields. Beyond the enumerated list the diff also carries (same class, from the same validator, NOT individually enumerated to Diego): minimum=0 on OS-FLV-EXT-DATA:ephemeral and maximum=2147483647 on the five integer fields. This ACK replaces the earlier ComputeVolumeAttachment entry, whose diff is already in main's baseline.",
     },
 }
 

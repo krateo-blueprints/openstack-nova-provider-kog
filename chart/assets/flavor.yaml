@@ -106,9 +106,6 @@ components:
               description: |-
                 Whether the flavor is public (available to all projects) or scoped
                 to a set of projects. Default is True if not specified.
-              enum:
-              - false
-              - true
               type: boolean
             ram:
               description: The number of virtual CPUs that will be allocated to the server.
