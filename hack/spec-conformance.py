@@ -415,6 +415,10 @@ def render(files, findings, notes, trace):
       "that the operation references")
     w(f"assets: {len(files)}   compared (operation side, variant) pairs: {len(trace)}   "
       f"DIVERGENCES: {len(findings)}")
+    w("SCOPE: this check compares FIVE axes only: required, enum, maxItems, minItems, and declared-but-absent")
+    w("fields. It does NOT compare pattern, minimum/maximum, minLength/maxLength, format or type, so a")
+    w("divergence count (even 0) is NOT a distance from upstream. For generated assets the header's audit")
+    w("list is the instrument for those; for hand-written assets nothing compares them.")
     w()
     by = {}
     for fd in findings:
@@ -496,6 +500,19 @@ def self_test(spec_path):
             f"rc={pb.returncode}")
         arm("12 sha control: pristine copy -> rc 0 with a report (arm 11 can fail)",
             pg.returncode == 0 and "DIVERGENCES" in pg.stdout, f"rc={pg.returncode}")
+
+    def scope_ok(text):
+        if "SCOPE: this check compares FIVE axes only" not in text:
+            return False
+        para = text.split("SCOPE:")[1].split("\n\n")[0]
+        return all(k in para for k in ("required", "enum", "maxItems", "minItems", "pattern",
+                                       "minimum/maximum", "minLength/maxLength", "format", "type"))
+
+    stripped = re.sub(r"SCOPE:.*?\n\n", "", pg.stdout, flags=re.S)
+    arm("12b the report states its scope: names the five axes and the ones it does not compare",
+        pg.returncode == 0 and scope_ok(pg.stdout), pg.stdout[:500])
+    arm("12c control: the predicate FAILS once the scope paragraph is removed (and the removal happened)",
+        stripped != pg.stdout and not scope_ok(stripped))
 
     # controls against the real assets
     files, findings, notes, trace = run_all(spec)
