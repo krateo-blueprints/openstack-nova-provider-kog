@@ -152,6 +152,15 @@ STATUS_CODE_EXCEPTIONS = {
         "read as written, not a typo); upstream's 204 is the outlier"),
     # server-group: what main had (create 200). Upstream: POST key 201 / prose 200. DELETE is NOT an
     # exception: key 204 and prose 204 agree.
+    # server: POST /servers. Upstream: key 201 / prose 202. The ONE entry corroborated independently
+    # of upstream: this repo measured create-response codes across all six documents (aggregate 200,
+    # flavor 200, keypair 201, quota 200, server-group 200, server 202) against oasgen's warning, which
+    # fires on exactly the one create whose declared code differs from what Nova returns -- one-to-one,
+    # five controls. Nova's POST /servers genuinely returns 202 Accepted. Generating from the structured
+    # key (201) would make that warning DISAPPEAR, which reads as progress and is a regression; the
+    # shape guard cannot see it (successCodes is shape-neutral on a create). Do not change this to 201.
+    ("post", "/servers"): ("202", "corroborated: independent of upstream (oasgen warning fires one-to-one "
+                           "on this create only, five controls; Nova returns 202 Accepted); prose says 202"),
     ("post", "/os-server-groups"): ("200", UNCONFIRMED + "; prose says 200"),
     ("post", "/os-keypairs"): ("201", UNCONFIRMED + "; prose lists 200 and 201, the document had 201"),
     ("delete", "/os-keypairs/{name}"): ("202", UNCONFIRMED + "; prose lists 202 and 204, the document had 202"),
@@ -213,7 +222,20 @@ SERVER_GROUP = dict(
              request=None, response=None),
     ],
 )
-ASSETS = {c["name"]: c for c in (FLAVOR, VOLUME_ATTACHMENT, KEYPAIR, AGGREGATE, SERVER_GROUP)}
+SERVER = dict(
+    name="server",
+    envelope="server",
+    title="OpenStack Compute (Nova) - Servers",
+    ops=[
+        dict(method="post", path="/servers", operation_id="createServer",
+             request="ServerCreateRequest", response="ServerCreateResponse"),
+        dict(method="get", path="/servers/{id}", operation_id="getServer",
+             request=None, response="ServerShowResponse"),
+        dict(method="delete", path="/servers/{id}", operation_id="deleteServer",
+             request=None, response=None),
+    ],
+)
+ASSETS = {c["name"]: c for c in (FLAVOR, VOLUME_ATTACHMENT, KEYPAIR, AGGREGATE, SERVER_GROUP, SERVER)}
 
 
 # ---------------------------------------------------------------- selection (T1)
@@ -369,9 +391,49 @@ def normalise(node, guide, path, rep, where):
                   path + "[]", rep, where)
 
 
+def merge_object_alternatives(s, name, rep, where):
+    """A TOP-LEVEL oneOf/anyOf whose branches are all inline objects with DISJOINT property names
+    (upstream's POST /servers response: `{reservation_id}` OR `{server}`) becomes one object carrying
+    every branch's properties. K8S-UNION, same family as `type: [a, b]`: a CRD cannot say "exactly one
+    of these shapes". What is lost is the exclusivity and each branch's `required` (neither property
+    is required any more, since each is required only inside its own branch); both are recorded.
+    Anything else (non-object branches, overlapping names) is left untouched and the envelope
+    check then refuses."""
+    for kw in ("oneOf", "anyOf"):
+        br = s.get(kw)
+        if not (isinstance(br, list) and len(br) >= 2 and "properties" not in s):
+            continue
+        if not all(isinstance(b, dict) and isinstance(b.get("properties"), dict)
+                   and b.get("type", "object") == "object" for b in br):
+            continue
+        names = [n for b in br for n in b["properties"]]
+        if len(names) != len(set(names)):
+            continue
+        merged = {}
+        for b in br:
+            merged.update(copy.deepcopy(b["properties"]))
+        for b in br:
+            for r in b.get("required", []):
+                rep.dropped.append((where, "", f"required:{r}", "K8S-UNION"))
+        ap = {b.get("additionalProperties") for b in br}
+        out = {k: v for k, v in s.items() if k != kw}
+        out["type"] = "object"
+        out["properties"] = merged
+        if len(ap) == 1 and None not in ap:
+            out["additionalProperties"] = ap.pop()
+        rep.union.append((where, "<root>", [f"{kw} of {len(br)} object shapes"],
+                          "one object with properties " + "+".join(sorted(merged))
+                          + " (exclusivity and per-branch `required` dropped)"))
+        rep.dropped.append((where, "", kw, "K8S-UNION"))
+        return out
+    return s
+
+
 def take_schema(spec, name, guide_name, rep, where, new_name, envelope, direction):
     schemas = spec["components"]["schemas"]
     s = copy.deepcopy(schemas[name])
+    pre_merge = copy.deepcopy(s)
+    s = merge_object_alternatives(s, name, rep, where)
     if "$ref" in str(s):
         raise GenError(f"{name} contains a nested $ref; this prototype does not inline refs "
                        "(flavor has none) -- extend before using it on another asset")
@@ -384,7 +446,7 @@ def take_schema(spec, name, guide_name, rep, where, new_name, envelope, directio
         raise GenError(f"{name}: top-level properties are {sorted(props)}; the `{envelope}` envelope "
                        "the RestDefinition identifiers rely on is absent or renamed")
     guide = copy.deepcopy(schemas[guide_name]) if guide_name else None
-    orig = copy.deepcopy(s)
+    orig = pre_merge
     normalise(s, guide, "", rep, where)
     if direction == "response":
         strip_response_validation(s, "", rep, where)
@@ -847,9 +909,32 @@ property to a `ServerGroup` field, so a Kind named `ServerGroup` would
 collide with it.
 """
 
+SERVER_INFO = """
+Derived from the upstream Nova OpenAPI (gtema/openstack) by hack/gen-asset-from-upstream.py;
+see the header comment of this file for every transform applied. The rest of this
+description is carried over verbatim from the hand-written asset it replaces.
+
+Hand-crafted OpenAPI 3.0 subset of the Nova v2.1 Compute API covering
+the Server lifecycle (create / get / delete) sufficient for managing
+a compute instance through the Krateo Operator Generator (KOG).
+
+The OpenStack Nova API authenticates with Keystone-issued tokens
+delivered via the `X-Auth-Token` HTTP header, which this spec declares
+directly as an `apiKey` security scheme. oasgen-provider (>= 0.54.1)
+generates `spec.authentication.apiKey.{tokenRef,header}` from it and
+rest-dynamic-controller sets the header itself, so the controller talks
+to Nova directly - there is no proxy in the request path.
+
+The Nova request/response payload wraps all server fields in a
+top-level `server` object; the OAS reflects that envelope honestly,
+so the generated CR uses `spec.server.name`, `spec.server.flavorRef`,
+etc.
+"""
+
 INFOS = {"flavor": FLAVOR_INFO, "volume-attachment": VOLUME_ATTACHMENT_INFO, "keypair": KEYPAIR_INFO,
          "aggregate": AGGREGATE_INFO,
-         "server-group": SERVER_GROUP_INFO}
+         "server-group": SERVER_GROUP_INFO,
+         "server": SERVER_INFO}
 
 
 # ------------------------------------------------------------------- self-test
