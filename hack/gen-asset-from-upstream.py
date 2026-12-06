@@ -233,6 +233,8 @@ SERVER = dict(
     ops=[
         dict(method="post", path="/servers", operation_id="createServer",
              request="ServerCreateRequest", response="ServerCreateResponse"),
+        dict(method="put", path="/servers/{id}", operation_id="updateServer",
+             request="ServerUpdateRequest", response="ServerUpdateResponse"),
         dict(method="get", path="/servers/{id}", operation_id="getServer",
              request=None, response="ServerShowResponse"),
         dict(method="delete", path="/servers/{id}", operation_id="deleteServer",
