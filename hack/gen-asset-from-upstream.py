@@ -161,6 +161,8 @@ STATUS_CODE_EXCEPTIONS = {
     # shape guard cannot see it (successCodes is shape-neutral on a create). Do not change this to 201.
     ("post", "/servers"): ("202", "corroborated: independent of upstream (oasgen warning fires one-to-one "
                            "on this create only, five controls; Nova returns 202 Accepted); prose says 202"),
+    # quota: what main had (PUT 200, GET 200, DELETE 202). Upstream: DELETE key 204 / prose 202.
+    ("delete", "/os-quota-sets/{tenant_id}"): ("202", UNCONFIRMED + "; upstream's 204 is the outlier"),
     ("post", "/os-server-groups"): ("200", UNCONFIRMED + "; prose says 200"),
     ("post", "/os-keypairs"): ("201", UNCONFIRMED + "; prose lists 200 and 201, the document had 201"),
     ("delete", "/os-keypairs/{name}"): ("202", UNCONFIRMED + "; prose lists 202 and 204, the document had 202"),
@@ -235,7 +237,20 @@ SERVER = dict(
              request=None, response=None),
     ],
 )
-ASSETS = {c["name"]: c for c in (FLAVOR, VOLUME_ATTACHMENT, KEYPAIR, AGGREGATE, SERVER_GROUP, SERVER)}
+QUOTA = dict(
+    name="quota",
+    envelope="quota_set",
+    title="OpenStack Compute (Nova) - Quota Sets",
+    ops=[
+        dict(method="put", path="/os-quota-sets/{tenant_id}", operation_id="setQuota",
+             request="QuotaUpdateRequest", response="QuotaUpdateResponse"),
+        dict(method="get", path="/os-quota-sets/{tenant_id}", operation_id="getQuota",
+             request=None, response="QuotaShowResponse"),
+        dict(method="delete", path="/os-quota-sets/{tenant_id}", operation_id="resetQuota",
+             request=None, response=None),
+    ],
+)
+ASSETS = {c["name"]: c for c in (FLAVOR, VOLUME_ATTACHMENT, KEYPAIR, AGGREGATE, SERVER_GROUP, SERVER, QUOTA)}
 
 
 # ---------------------------------------------------------------- selection (T1)
@@ -1175,10 +1190,43 @@ so the generated CR uses `spec.server.name`, `spec.server.flavorRef`,
 etc.
 """
 
+QUOTA_INFO = """
+Derived from the upstream Nova OpenAPI (gtema/openstack) by hack/gen-asset-from-upstream.py;
+see the header comment of this file for every transform applied. The rest of this
+description is carried over verbatim from the hand-written asset it replaces.
+
+Hand-crafted OpenAPI 3.0 subset of the Nova v2.1 Compute API covering the
+per-project Quota Set (get / set / reset). A quota set is a singleton per
+project: there is no create, you PUT to update and DELETE to reset to the
+defaults.
+
+Quota writes also require the **admin** role: `PUT /os-quota-sets/{tenant_id}`
+defaults to `rule:context_is_admin`, so a project user on a shared public
+cloud cannot set quotas even though the body shape below is now solved.
+This definition ships ENABLED as of the 0.52.0 pin, so that admin
+requirement is now the live constraint on it -- expect 403 on a public
+cloud with a project-scoped credential.
+
+SOLVED AS OF THE 0.52.0 PIN (was: KNOWN LIMITATION, shipped enabled:false).
+The update is `PUT /os-quota-sets/{tenant_id}` with a body of strictly
+`{quota_set:{...}}` (Nova sets `additionalProperties:false`). Serialisation
+follows the BODY SCHEMA, not the CR spec, so omitting `tenant_id` from
+`QuotaUpdateRequest` keeps it out of the body while the path parameter still
+supplies `spec.tenant_id` for the `{tenant_id}` segment. Measured on the
+wire against a request-logging stand-in:
+  PUT /v2.1/p/os-quota-sets/proj-arm23
+      body={"quota_set":{"cores":20,"instances":10,"ram":51200}}
+-- template substituted, tenant_id absent from the body. The KOG feature
+this once waited for turned out to be oasgen-provider#421, not an
+`excludedFromBody` mapping. The Kind is `ComputeQuota` (the `quota_set` envelope → `QuotaSet`
+field; `ComputeQuota` avoids the collision).
+"""
+
 INFOS = {"flavor": FLAVOR_INFO, "volume-attachment": VOLUME_ATTACHMENT_INFO, "keypair": KEYPAIR_INFO,
          "aggregate": AGGREGATE_INFO,
          "server-group": SERVER_GROUP_INFO,
-         "server": SERVER_INFO}
+         "server": SERVER_INFO,
+         "quota": QUOTA_INFO}
 
 
 # ------------------------------------------------------------------- self-test
@@ -1289,6 +1337,7 @@ def self_test(spec_path):
         all(v[0] != "204" for k, v in STATUS_CODE_EXCEPTIONS.items() if k[0] == "delete")
         and {k[1]: v[0] for k, v in STATUS_CODE_EXCEPTIONS.items() if k[0] == "delete"} ==
         {"/flavors/{id}": "202", "/os-keypairs/{name}": "202", "/os-aggregates/{id}": "200",
+         "/os-quota-sets/{tenant_id}": "202",
          "/servers/{server_id}/os-volume_attachments/{volume_id}": "202"})
     # 6. unions / patterns / enums
     flat = yaml.safe_dump(doc)
