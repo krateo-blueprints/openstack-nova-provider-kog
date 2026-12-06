@@ -527,9 +527,11 @@ def self_test(spec_path):
         mut(doc)
         return compare_asset(asset, doc, spec)[0]
 
-    def keypair_fix(d):
-        for s in d["components"]["schemas"].values():
-            (s.get("properties") or {}).pop("type", None)
+    def keypair_add_type(d):
+        # keypair.yaml is GENERATED from upstream now and has no `type` (2.2-gated). The control
+        # injects it into the KeypairShowResponse the 2.1 variant describes.
+        d["components"]["schemas"]["KeypairShowResponse"]["properties"]["keypair"]["properties"]["type"] = \
+            {"type": "string"}
 
     def sg_enum_fix(d):
         d["components"]["schemas"]["ServerGroupSpec"]["properties"]["policies"]["items"]["enum"] = \
@@ -543,11 +545,15 @@ def self_test(spec_path):
         d["components"]["schemas"]["QuotaEnvelope"]["properties"]["quota_set"]["properties"] = {
             "id": {"type": "string"}}
 
-    arm("13 control 1: keypair `type` flagged vs Os_KeypairShowResponse_20 (not _22)",
-        has("keypair.yaml", "NOT_IN_UPSTREAM", "keypair.type", "Os_KeypairShowResponse_20"))
-    arm("14 control 1 can fail: remove `type` from the asset and the finding disappears",
-        not any(f["kind"] == "NOT_IN_UPSTREAM" and f["loc"].endswith("keypair.type")
-                and f["variant"] == "Os_KeypairShowResponse_20" for f in rerun("keypair.yaml", keypair_fix)))
+    kp_doc = load_asset(os.path.join(ASSET_DIR, "keypair.yaml"))
+    arm("13 control 1 (subject): injecting keypair `type` into the 2.1 show response IS flagged vs "
+        "Os_KeypairShowResponse_20 (not _22)",
+        any(f["kind"] == "NOT_IN_UPSTREAM" and f["loc"].endswith("keypair.type")
+            and f["variant"] == "Os_KeypairShowResponse_20" for f in rerun("keypair.yaml", keypair_add_type)))
+    arm("14 control 1 (control): the unmutated asset has no `type` and no such finding "
+        "(arm 13 can fail), and the injection really added it",
+        "type" not in kp_doc["components"]["schemas"]["KeypairShowResponse"]["properties"]["keypair"]["properties"]
+        and not has("keypair.yaml", "NOT_IN_UPSTREAM", "keypair.type"))
     arm("15 control 2: server-group enum flagged vs Os_Server_GroupsCreate_20",
         has("server-group.yaml", "ENUM_DIFF", "policies[]", "Os_Server_GroupsCreate_20"))
     arm("16 control 2 can fail: narrow the enum and the finding disappears",
