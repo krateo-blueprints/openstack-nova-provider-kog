@@ -347,23 +347,31 @@ def audit_drops(orig, out, path, where, recorded):
 
 # --------------------------------------------------------------- success code (T5)
 
-CODES_RE = re.compile(r"Normal response codes?:\s*([0-9]{3})(?![0-9])")
+CODES_LINE_RE = re.compile(r"Normal response codes?:([^\n]*)")
 
 
 def success_code(uop, notes, what, recorded=None):
+    """Upstream's structured `responses` key vs the codes its own prose lists.
+
+    A conflict is ANY difference between {the key} and {every code the prose line lists}: a prose
+    line naming two codes ("200, 201", "202, 204", or "200 (microversions 2.0 - 2.100), 202 (...)")
+    is not agreement with a key that equals one of them, because which code applies depends on the
+    microversion and the structured key does not say. Such a spot needs a recorded exception."""
     keys = [k for k in uop.get("responses", {}) if str(k).startswith("2")]
     if len(keys) != 1:
         raise GenError(f"{what}: expected exactly one 2xx response upstream, got {keys}")
-    m = CODES_RE.search(uop.get("description") or "")
+    m = CODES_LINE_RE.search(uop.get("description") or "")
     if not m:
         return str(keys[0])
-    if m.group(1) != str(keys[0]):
+    line = m.group(1).strip()
+    codes = sorted(set(re.findall(r"(?<![0-9.])([0-9]{3})(?![0-9])", line)))
+    if codes != [str(keys[0])]:
         if recorded is None:
             raise GenError(f"{what}: upstream `responses` declares {keys[0]} but its own description "
-                           f"says 'Normal response codes: {m.group(1)}' and no exception is recorded "
+                           f"says 'Normal response codes: {line}' and no exception is recorded "
                            "in STATUS_CODE_EXCEPTIONS; refusing to choose")
         notes.append(f"{what}: upstream's structured `responses` key says {keys[0]}, its prose says "
-                     f"{m.group(1)}; JUDGEMENT: {recorded} (UNVERIFIED against a live Nova)")
+                     f"'{line}'; JUDGEMENT: {recorded} (UNVERIFIED against a live Nova)")
         return recorded
     return str(keys[0])
 
@@ -720,6 +728,14 @@ def self_test(spec_path):
     n2 = []
     arm("16 an UNRECORDED conflict refuses (no 'prefer prose' rule)",
         raises(lambda: success_code(syn2, [], "t"), "refusing to choose"))
+    multi = {"responses": {"201": {}}, "description": "Normal response codes: 200, 201"}
+    arm("16c a prose line listing TWO codes, one equal to the key, is still a conflict (refuses unrecorded)",
+        raises(lambda: success_code(multi, [], "t"), "refusing to choose"))
+    mv = {"responses": {"201": {}}, "description": "Normal response codes: 200 (microversions 2.0 - 2.100), 202 (microversion 2.101 - )"}
+    arm("16d microversion numbers in the prose are not read as codes (2.100 / 2.101 ignored)",
+        raises(lambda: success_code(mv, [], "t"), "200 (microversions 2.0 - 2.100), 202"))
+    arm("16e control: a single prose code equal to the key is NOT a conflict",
+        success_code({"responses": {"201": {}}, "description": "Normal response codes: 201"}, [], "t") == "201")
     arm("16b a RECORDED exception is used and reported as UNVERIFIED",
         success_code(syn2, n2, "t", "200") == "200" and len(n2) == 1 and "UNVERIFIED" in n2[0])
     # 6. unions / patterns / enums
