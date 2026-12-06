@@ -205,6 +205,8 @@ AGGREGATE = dict(
     ops=[
         dict(method="post", path="/os-aggregates", operation_id="createAggregate",
              request="AggregateCreateRequest", response="AggregateCreateResponse"),
+        dict(method="put", path="/os-aggregates/{id}", operation_id="updateAggregate",
+             request="AggregateUpdateRequest", response="AggregateUpdateResponse"),
         dict(method="get", path="/os-aggregates/{id}", operation_id="getAggregate",
              request=None, response="AggregateShowResponse"),
         dict(method="delete", path="/os-aggregates/{id}", operation_id="deleteAggregate",

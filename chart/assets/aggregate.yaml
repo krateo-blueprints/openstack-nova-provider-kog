@@ -4,15 +4,23 @@
 # variant: greatest `_2<minor>` <= 2.1 among the schemas each operation offers
 #   POST /os-aggregates [request] Os_AggregatesCreate_21 -> AggregateCreateRequest
 #   POST /os-aggregates [response] Os_AggregatesCreateResponse_21 -> AggregateCreateResponse
+#   PUT /os-aggregates/{id} [request] Os_AggregateUpdate_21 -> AggregateUpdateRequest
+#   PUT /os-aggregates/{id} [response] Os_AggregateUpdateResponse_21 -> AggregateUpdateResponse
 #   GET /os-aggregates/{id} [response] Os_AggregateShowResponse_21 -> AggregateShowResponse
 # T2 reason: a CRD field cannot be multi-typed (Kubernetes structural schemas forbid a union
 #    `type`; believed, crdgen says so at v0.6.0). Consequence: upstream accepts e.g. `ram` as integer
 #    OR string; this CRD now REJECTS the string. OpenAPI 3.1 itself would have allowed the union.
-# T2 type unions collapsed to a single type: 9
+# T2 type unions collapsed to a single type: 15
 #     POST /os-aggregates request aggregate.availability_zone: oneOf null|string -> string
 #     POST /os-aggregates response 200 aggregate.availability_zone: null|string -> string
 #     POST /os-aggregates response 200 aggregate.deleted_at: null|string -> string
 #     POST /os-aggregates response 200 aggregate.updated_at: null|string -> string
+#     PUT /os-aggregates/{id} request aggregate.availability_zone: oneOf null|string -> string
+#     PUT /os-aggregates/{id} response 200 aggregate.availability_zone: null|string -> string
+#     PUT /os-aggregates/{id} response 200 aggregate.deleted_at: null|string -> string
+#     PUT /os-aggregates/{id} response 200 aggregate.hosts: array|null -> array
+#     PUT /os-aggregates/{id} response 200 aggregate.metadata: null|object -> object
+#     PUT /os-aggregates/{id} response 200 aggregate.updated_at: null|string -> string
 #     GET /os-aggregates/{id} response 200 aggregate.availability_zone: null|string -> string
 #     GET /os-aggregates/{id} response 200 aggregate.deleted_at: null|string -> string
 #     GET /os-aggregates/{id} response 200 aggregate.hosts: array|null -> array
@@ -22,7 +30,7 @@
 # T2d oneOf/anyOf collapsed by branch type; keywords of the dropped branches: 0
 # T2e patternProperties (one key regex, no `properties`) -> additionalProperties; the KEY regex is lost: 0
 # T2f request-side null KEPT as `nullable: true` (NULLABLE_KEEP): 0
-# NULLABLE UPSTREAM, NARROWED, response side: 8
+# NULLABLE UPSTREAM, NARROWED, response side: 13
 #    Upstream allows `null` here and Nova does return it (e.g. an unset availability_zone, an
 #    undeleted aggregate's deleted_at). The schema now says a non-null type, so a status write of
 #    `null` would be REFUSED (the server.image failure). None of these may be added to a
@@ -31,6 +39,11 @@
 #     POST /os-aggregates response 200 aggregate.availability_zone
 #     POST /os-aggregates response 200 aggregate.deleted_at
 #     POST /os-aggregates response 200 aggregate.updated_at
+#     PUT /os-aggregates/{id} response 200 aggregate.availability_zone
+#     PUT /os-aggregates/{id} response 200 aggregate.deleted_at
+#     PUT /os-aggregates/{id} response 200 aggregate.hosts
+#     PUT /os-aggregates/{id} response 200 aggregate.metadata
+#     PUT /os-aggregates/{id} response 200 aggregate.updated_at
 #     GET /os-aggregates/{id} response 200 aggregate.availability_zone
 #     GET /os-aggregates/{id} response 200 aggregate.deleted_at
 #     GET /os-aggregates/{id} response 200 aggregate.hosts
@@ -42,29 +55,34 @@
 # T5 success code: upstream contradicts itself; recorded per policy (follow upstream prose), evidence per entry: 2
 #     POST /os-aggregates: upstream's structured `responses` key says 201, its prose says '200'; recorded 200 (policy: follow upstream's prose); evidence: unconfirmed: not measured against a live Nova; prose says 200
 #     DELETE /os-aggregates/{id}: upstream's structured `responses` key says 204, its prose says '200'; recorded 200 (policy: follow upstream's prose); evidence: unconfirmed: not measured against a live Nova; prose says 200 (same line as all four aggregate operations; read as written, not a typo); upstream's 204 is the outlier
-# left as upstream wrote them -- oneOf/anyOf: 0
+# left as upstream wrote them -- oneOf/anyOf: 1
+#     PUT /os-aggregates/{id} request aggregate: anyOf
 # left as upstream wrote them -- untyped `{}` properties: 0
 # ---- WHAT UPSTREAM DECLARES THAT THIS ASSET DOES NOT CARRY, and why (each is one of seven reasons)
 # 1 K8S-UNION  type unions / their enums+patterns   2 K8S-RE2  non-RE2 patterns   (T2-T4 above)
 # 3 MICROVERSION  variants other than the one selected for 2.1:
 #     POST /os-aggregates [request] picked Os_AggregatesCreate_21; not carried: Os_AggregatesCreate_20
 #     POST /os-aggregates [response] picked Os_AggregatesCreateResponse_21; not carried: Os_AggregatesCreateResponse_241
+#     PUT /os-aggregates/{id} [request] picked Os_AggregateUpdate_21; not carried: Os_AggregateUpdate_20
+#     PUT /os-aggregates/{id} [response] picked Os_AggregateUpdateResponse_21; not carried: Os_AggregateUpdateResponse_241
 #     GET /os-aggregates/{id} [response] picked Os_AggregateShowResponse_21; not carried: Os_AggregateShowResponse_241
 # 4 STATUS-CODE  upstream contradicts itself (T5 above)
-# 5 SCOPE  upstream declares 209 operations; this asset exposes 3. Other methods on the
-#     same paths, not exposed: GET /os-aggregates, PUT /os-aggregates/{id}
+# 5 SCOPE  upstream declares 209 operations; this asset exposes 4. Other methods on the
+#     same paths, not exposed: GET /os-aggregates
 # 7 SAFETY-EXCLUDE  declarable request fields deliberately NOT carried (billing/ownership safety, EXCLUDE_FIELDS): 0
-# 6 K8S-DIRECTION  validation keywords stripped from RESPONSE-derived schemas (kept on requests): 4
+# 6 K8S-DIRECTION  validation keywords stripped from RESPONSE-derived schemas (kept on requests): 6
 #     a request `pattern`/bound/enum constrains what a client may send; in a CRD status it would constrain
 #     what the server may return, which neither Nova nor upstream intends (the meaning inverts).
 #     POST /os-aggregates response 200 : required=['aggregate']
 #     POST /os-aggregates response 200 aggregate: required=['availability_zone', 'created_at', 'deleted', 'deleted_at', 'id', 'name', 'updated_at']
+#     PUT /os-aggregates/{id} response 200 : required=['aggregate']
+#     PUT /os-aggregates/{id} response 200 aggregate: required=['availability_zone', 'created_at', 'deleted', 'deleted_at', 'hosts', 'id', 'metadata', 'name', 'updated_at']
 #     GET /os-aggregates/{id} response 200 : required=['aggregate']
 #     GET /os-aggregates/{id} response 200 aggregate: required=['availability_zone', 'created_at', 'deleted', 'deleted_at', 'hosts', 'id', 'metadata', 'name', 'updated_at']
 # FORMAT accounting (every `format` carried; none is claimed to be enforced):
 #   A numeric, emitted by oasgen, SHAPES the CRD: none
 #   B measured INERT end to end (uuid: no `format=` on any field derived from our document in the guard fingerprint at 0.54.1 and 0.98.0; oasgen's own scaffolding does carry format, so the guard prints it): none
-#   C carried but UNMEASURED; oasgen emits no non-numeric format per its source at main, unmeasured at the floor, the shape guard on this asset's PR shows any that does: az_name x1, date-time x6, name x1
+#   C carried but UNMEASURED; oasgen emits no non-numeric format per its source at main, unmeasured at the floor, the shape guard on this asset's PR shows any that does: az_name x2, date-time x9, name x1, name_with_leading_trailing_spaces x1
 #   In our pipeline a request `pattern`/bound/enum reaches the CRD (admission validation); a `format` does not (documentation).
 # unexplained drops: 0 (generation refuses on any; see audit_drops)
 # DESCRIPTION NOTES appended where upstream's prose documents values its surviving enum excludes: 0
@@ -282,6 +300,127 @@ components:
       x-openstack:
         max-ver: '2.40'
         min-ver: '2.1'
+    AggregateUpdateRequest:
+      additionalProperties: false
+      properties:
+        aggregate:
+          additionalProperties: false
+          anyOf:
+          - required:
+            - availability_zone
+          - required:
+            - name
+          description: The host aggregate object.
+          properties:
+            availability_zone:
+              description: |-
+                The availability zone of the host aggregate. You should use a custom
+                availability zone rather than the default returned by the
+                os-availability-zone API. The availability zone must not include ‘:’
+                in its name.
+
+                Warning
+
+                You should not change or unset the availability zone of an
+                aggregate when that aggregate has hosts which contain servers in it
+                since that may impact the ability for those servers to move to another
+                host.
+              format: az_name
+              maxLength: 255
+              minLength: 1
+              type: string
+            name:
+              description: The name of the host aggregate.
+              format: name_with_leading_trailing_spaces
+              maxLength: 255
+              minLength: 1
+              type: string
+          type: object
+      required:
+      - aggregate
+      type: object
+      x-openstack:
+        min-ver: '2.1'
+    AggregateUpdateResponse:
+      additionalProperties: false
+      properties:
+        aggregate:
+          additionalProperties: false
+          description: The host aggregate object.
+          properties:
+            availability_zone:
+              description: The availability zone of the host aggregate.
+              type: string
+            created_at:
+              description: |-
+                The date and time when the resource was created. The date and time
+                stamp format is [ISO 8601](https://en.wikipedia.org/wiki/ISO_8601)
+
+                ```
+                CCYY-MM-DDThh:mm:ss±hh:mm
+                ```
+
+                For example, `2015-08-27T09:49:58-05:00`. The `±hh:mm`
+                value, if included, is the time zone as an offset from UTC. In
+                the previous example, the offset value is `-05:00`.
+              format: date-time
+              type: string
+            deleted:
+              description: |-
+                A boolean indicates whether this aggregate is deleted or not, if it has
+                not been deleted, `false` will appear.
+              type: boolean
+            deleted_at:
+              description: |-
+                The date and time when the resource was deleted. If the resource has
+                not been deleted yet, this field will be `null`, The date and time
+                stamp format is [ISO 8601](https://en.wikipedia.org/wiki/ISO_8601)
+
+                ```
+                CCYY-MM-DDThh:mm:ss±hh:mm
+                ```
+
+                For example, `2015-08-27T09:49:58-05:00`. The `±hh:mm`
+                value, if included, is the time zone as an offset from UTC. In
+                the previous example, the offset value is `-05:00`.
+              format: date-time
+              type: string
+            hosts:
+              description: An array of host information.
+              items:
+                type: string
+              type: array
+            id:
+              description: The ID of the host aggregate.
+              type: integer
+            metadata:
+              additionalProperties: true
+              description: Metadata key and value pairs associated with the aggregate.
+              properties: {}
+              type: object
+            name:
+              description: The name of the host aggregate.
+              type: string
+            updated_at:
+              description: |-
+                The date and time when the resource was updated, if the resource has
+                not been updated, this field will show as `null`. The date and time
+                stamp format is [ISO 8601](https://en.wikipedia.org/wiki/ISO_8601)
+
+                ```
+                CCYY-MM-DDThh:mm:ss±hh:mm
+                ```
+
+                For example, `2015-08-27T09:49:58-05:00`. The `±hh:mm`
+                value, if included, is the time zone as an offset from UTC. In
+                the previous example, the offset value is `-05:00`.
+              format: date-time
+              type: string
+          type: object
+      type: object
+      x-openstack:
+        max-ver: '2.40'
+        min-ver: '2.1'
 security:
   - apiKey: []
 paths:
@@ -373,3 +512,40 @@ paths:
       required: true
       schema:
         type: string
+    put:
+      description: |-
+        Updates either or both the name and availability zone for an aggregate.
+        If the aggregate to be updated has host that already in the given
+        availability zone, the request will fail with 400 error.
+
+        Normal response codes: 200
+
+        Error response codes: badRequest(400), unauthorized(401), forbidden(403),
+        itemNotFound(404), conflict(409)
+      operationId: updateAggregate
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AggregateUpdateRequest'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AggregateUpdateResponse'
+          description: Ok
+        '400':
+          description: Error
+        '404':
+          description: Error
+        '409':
+          description: Error
+      security:
+      - apiKey: []
+      summary: Update Aggregate
+      tags:
+      - os-aggregates
+      x-openstack:
+        min-ver: '2.0'
