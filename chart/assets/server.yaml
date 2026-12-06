@@ -8,7 +8,7 @@
 # T2 reason: a CRD field cannot be multi-typed (Kubernetes structural schemas forbid a union
 #    `type`; believed, crdgen says so at v0.6.0). Consequence: upstream accepts e.g. `ram` as integer
 #    OR string; this CRD now REJECTS the string. OpenAPI 3.1 itself would have allowed the union.
-# T2 type unions collapsed to a single type: 40
+# T2 type unions collapsed to a single type: 37
 #     POST /servers request OS-SCH-HNT:scheduler_hints.build_near_host_ip: oneOf string|oneOf string -> string
 #     POST /servers request OS-SCH-HNT:scheduler_hints.different_cell: array|string -> array
 #     POST /servers request OS-SCH-HNT:scheduler_hints.different_host: oneOf array|oneOf string -> array
@@ -29,11 +29,8 @@
 #     POST /servers request server.config_drive: boolean|string -> boolean
 #     POST /servers request server.flavorRef: integer|string -> string
 #     POST /servers request server.imageRef: oneOf string|oneOf string -> string
-#     POST /servers request server.max_count: integer|string -> integer
-#     POST /servers request server.min_count: integer|string -> integer
 #     POST /servers request server.networks[].fixed_ip: oneOf string|oneOf string -> string
 #     POST /servers request server.networks[].port: null|string -> string
-#     POST /servers request server.return_reservation_id: boolean|string -> boolean
 #     POST /servers response 202 <root>: oneOf of 2 object shapes -> one object with properties reservation_id+server (exclusivity and per-branch `required` dropped)
 #     GET /servers/{id} response 200 server.OS-EXT-SRV-ATTR:host: null|string -> string
 #     GET /servers/{id} response 200 server.OS-EXT-SRV-ATTR:hypervisor_hostname: null|string -> string
@@ -87,19 +84,14 @@
 #     GET /servers/{id} response 200 server.name
 #     GET /servers/{id} response 200 server.progress
 # T2b one-element tuples (prefixItems + maxItems 1) rewritten to `items`: 0
-# T3 patterns dropped: 7
+# T3 patterns dropped: 3
 #     POST /servers request server.block_device_mapping[].volume_size: type is integer
 #     POST /servers request server.block_device_mapping_v2[].boot_index: type is integer
 #     POST /servers request server.block_device_mapping_v2[].volume_size: type is integer
-#     POST /servers request server.max_count: minLength: type is integer
-#     POST /servers request server.max_count: type is integer
-#     POST /servers request server.min_count: minLength: type is integer
-#     POST /servers request server.min_count: type is integer
-# T4 enums narrowed: 6
+# T4 enums narrowed: 5
 #     POST /servers request server.block_device_mapping[].delete_on_termination: 22 -> 2 members
 #     POST /servers request server.block_device_mapping_v2[].delete_on_termination: 22 -> 2 members
 #     POST /servers request server.config_drive: 22 -> 2 members
-#     POST /servers request server.return_reservation_id: 22 -> 2 members
 #     GET /servers/{id} response 200 server.OS-EXT-STS:power_state: 7 -> 6 members
 #     GET /servers/{id} response 200 server.config_drive: 4 -> 3 members
 # T5 success code: upstream contradicts itself; recorded per policy (follow upstream prose), evidence per entry: 1
@@ -109,7 +101,7 @@
 # left as upstream wrote them -- untyped `{}` properties: 2
 #     POST /servers request server.block_device_mapping[].no_device
 #     POST /servers request server.block_device_mapping_v2[].no_device
-# ---- WHAT UPSTREAM DECLARES THAT THIS ASSET DOES NOT CARRY, and why (each is one of six reasons)
+# ---- WHAT UPSTREAM DECLARES THAT THIS ASSET DOES NOT CARRY, and why (each is one of seven reasons)
 # 1 K8S-UNION  type unions / their enums+patterns   2 K8S-RE2  non-RE2 patterns   (T2-T4 above)
 # 3 MICROVERSION  variants other than the one selected for 2.1:
 #     POST /servers [request] picked ServersCreate_21; not carried: ServersCreate_20, ServersCreate_219, ServersCreate_232, ServersCreate_233, ServersCreate_237, ServersCreate_242, ServersCreate_252, ServersCreate_257, ServersCreate_263, ServersCreate_267, ServersCreate_274, ServersCreate_290, ServersCreate_294
@@ -118,6 +110,10 @@
 # 4 STATUS-CODE  upstream contradicts itself (T5 above)
 # 5 SCOPE  upstream declares 209 operations; this asset exposes 3. Other methods on the
 #     same paths, not exposed: GET /servers, PUT /servers/{id}
+# 7 SAFETY-EXCLUDE  declarable request fields deliberately NOT carried (billing/ownership safety, EXCLUDE_FIELDS): 3
+#     POST /servers request server.return_reservation_id: true makes Nova return {reservation_id} instead of {server}: no server.id/name in the response, no identifier recorded, the CR is stranded while the server is built and billed. With this field unsettable, the create response's `reservation_id` branch (merged into one object by T2) is UNREACHABLE by construction: Nova returns it only when asked
+#     POST /servers request server.min_count: with max_count it builds several servers; the CR manages exactly one and the rest are invisible
+#     POST /servers request server.max_count: max_count: 3 builds three servers and returns one; the other two are invisible to Krateo and billed
 # 6 K8S-DIRECTION  validation keywords stripped from RESPONSE-derived schemas (kept on requests): 15
 #     a request `pattern`/bound/enum constrains what a client may send; in a CRD status it would constrain
 #     what the server may return, which neither Nova nor upstream intends (the meaning inverts).
@@ -567,9 +563,6 @@ components:
               maxLength: 255
               minLength: 1
               type: string
-            max_count:
-              minimum: 1
-              type: integer
             metadata:
               additionalProperties:
                 maxLength: 255
@@ -578,9 +571,6 @@ components:
                 Metadata key and value pairs. The maximum size of the metadata key and value is
                 255 bytes each.
               type: object
-            min_count:
-              minimum: 1
-              type: integer
             name:
               description: |-
                 A target cell name. Schedule the server in a host in the cell specified.
@@ -663,15 +653,6 @@ components:
                     type: string
                 type: object
               type: array
-            return_reservation_id:
-              description: |-
-                Indicates whether a config drive enables metadata injection. The config_drive
-                setting provides information about a drive that the instance can mount at boot
-                time. The instance reads files from the drive to get information that is normally
-                available through the metadata service. This metadata is different from the user
-                data. Not all cloud providers enable the `config_drive`. Read more in the
-                [OpenStack End User Guide](https://docs.openstack.org/nova/latest/user/config-drive.html).
-              type: boolean
             security_groups:
               description: |-
                 One or more security groups. Specify the name of the security group in the

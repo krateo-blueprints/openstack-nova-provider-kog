@@ -280,6 +280,7 @@ class Report:
         self.remaining_union, self.untyped = [], []
         self.picked = []        # (where, path, pick, reason): recorded per-field union judgements
         self.alt_lost, self.patprops, self.nullable_kept = [], [], []
+        self.excluded = []      # (where, path, reason): SAFETY-EXCLUDE
         self.tuple = []         # (where, path): one-element prefixItems tuples rewritten to `items`
         self.strip = []         # (where, path, keyword, value): response-side validation removed
         self.dropped = []      # (where, path, keyword, reason): every keyword we removed or rewrote
@@ -526,6 +527,60 @@ def merge_object_alternatives(s, name, rep, where):
     return s
 
 
+# Request properties that ARE declarable but are NOT carried, each for a reason of billing/ownership
+# safety rather than Kubernetes (reason SAFETY-EXCLUDE; Diego 2026-12-06: not-billing-silently beats
+# adherence in this one case, per his 2026-11-17 rule that a visible hang beats a silent bill).
+# Keyed by (where, dotted path); a stale entry (path no longer exists) refuses. Three NAMED fields,
+# not a pattern: each changes WHICH response we get or how many servers exist, so the CR (which
+# manages one server, identified by server.id / server.name) would be stranded or would hide billed
+# servers. The floor pin (0.54.1) is below the oasgen that added NoIdentifierRecorded (0.69.0), so on
+# that arm there would not even be an event.
+EXCLUDE_FIELDS = {
+    ("POST /servers request", "server.return_reservation_id"):
+        "true makes Nova return {reservation_id} instead of {server}: no server.id/name in the response, "
+        "no identifier recorded, the CR is stranded while the server is built and billed. With this field "
+        "unsettable, the create response's `reservation_id` branch (merged into one object by T2) is "
+        "UNREACHABLE by construction: Nova returns it only when asked",
+    ("POST /servers request", "server.min_count"):
+        "with max_count it builds several servers; the CR manages exactly one and the rest are invisible",
+    ("POST /servers request", "server.max_count"):
+        "max_count: 3 builds three servers and returns one; the other two are invisible to Krateo and billed",
+}
+
+
+def exclude_fields(s, rep, where):
+    for (w_, path), why in EXCLUDE_FIELDS.items():
+        if w_ != where:
+            continue
+        parts = path.split(".")
+        node = s
+        for part in parts[:-1]:
+            node = (node.get("properties") or {}).get(part)
+            if not isinstance(node, dict):
+                break
+        if not isinstance(node, dict) or parts[-1] not in (node.get("properties") or {}):
+            raise GenError(f"{where}: EXCLUDE_FIELDS names {path}, which is not in the schema (stale entry)")
+        parent = ".".join(parts[:-1])
+        del node["properties"][parts[-1]]
+        rep.dropped.append((where, path, "<property>", "SAFETY-EXCLUDE"))
+        if parts[-1] in node.get("required", []):
+            node["required"] = [r for r in node["required"] if r != parts[-1]]
+            if not node["required"]:
+                del node["required"]
+            rep.dropped.append((where, parent, "required", "SAFETY-EXCLUDE"))
+        rep.excluded.append((where, path, why))
+        # Transforms recorded for a field we do not carry would be listed as if applied: prune them.
+        gone = lambda t: t[0] == where and (t[1] == path or t[1].startswith(path + "."))  # noqa: E731
+        rep.union = [t for t in rep.union if not gone(t)]
+        rep.pattern = [t for t in rep.pattern if not gone(t)]
+        rep.enum = [t for t in rep.enum if not gone(t)]
+        rep.remaining_union = [t for t in rep.remaining_union if not gone(t)]
+        rep.untyped = [t for t in rep.untyped if not gone(t)]
+        rep.picked = [t for t in rep.picked if not gone(t)]
+        rep.alt_lost = [t for t in rep.alt_lost if not gone(t)]
+        rep.dropped = [t for t in rep.dropped if t[3] == "SAFETY-EXCLUDE" or not gone(t)]
+
+
 def take_schema(spec, name, guide_name, rep, where, new_name, envelope, direction):
     schemas = spec["components"]["schemas"]
     s = copy.deepcopy(schemas[name])
@@ -545,6 +600,8 @@ def take_schema(spec, name, guide_name, rep, where, new_name, envelope, directio
     guide = copy.deepcopy(schemas[guide_name]) if guide_name else None
     orig = pre_merge
     normalise(s, guide, "", rep, where)
+    if direction == "request":
+        exclude_fields(s, rep, where)
     if direction == "response":
         strip_response_validation(s, "", rep, where)
     bad = audit_drops(orig, s, "", where, rep.dropped)
@@ -597,7 +654,8 @@ def audit_drops(orig, out, path, where, recorded):
         elif k == "properties":
             for n, sub in v.items():
                 if n not in out[k]:
-                    bad.append((f"{path}.{n}" if path else n, "<property>"))
+                    if (where, f"{path}.{n}" if path else n, "<property>") not in rec:
+                        bad.append((f"{path}.{n}" if path else n, "<property>"))
                 else:
                     bad += audit_drops(sub, out[k][n], f"{path}.{n}" if path else n, where, recorded)
         elif k == "items" and isinstance(v, dict):
@@ -878,7 +936,7 @@ def render(spec, cfg):
     w(f"# left as upstream wrote them -- untyped `{{}}` properties: {len(rep.untyped)}\n")
     for where, p in rep.untyped:
         w(f"#     {where} {p}\n")
-    w("# ---- WHAT UPSTREAM DECLARES THAT THIS ASSET DOES NOT CARRY, and why (each is one of six reasons)\n")
+    w("# ---- WHAT UPSTREAM DECLARES THAT THIS ASSET DOES NOT CARRY, and why (each is one of seven reasons)\n")
     w("# 1 K8S-UNION  type unions / their enums+patterns   2 K8S-RE2  non-RE2 patterns   (T2-T4 above)\n")
     w("# 3 MICROVERSION  variants other than the one selected for 2.1:\n")
     for what, side, picked, others in rep.microversion:
@@ -887,6 +945,9 @@ def render(spec, cfg):
     sc = rep.scope
     w(f"# 5 SCOPE  upstream declares {sc['total']} operations; this asset exposes {sc['exposed']}. Other methods on the\n")
     w(f"#     same paths, not exposed: {', '.join(sc['same_path_unexposed']) or '-'}\n")
+    w(f"# 7 SAFETY-EXCLUDE  declarable request fields deliberately NOT carried (billing/ownership safety, EXCLUDE_FIELDS): {len(rep.excluded)}\n")
+    for wh, pa, why in rep.excluded:
+        w(f"#     {wh} {pa}: {why}\n")
     w(f"# 6 K8S-DIRECTION  validation keywords stripped from RESPONSE-derived schemas (kept on requests): {len(rep.strip)}\n")
     w("#     a request `pattern`/bound/enum constrains what a client may send; in a CRD status it would constrain\n")
     w("#     what the server may return, which neither Nova nor upstream intends (the meaning inverts).\n")
@@ -1271,6 +1332,39 @@ def self_test(spec_path):
         STATUS_CODE_EXCEPTIONS[("post", "/servers")] = _saved
     arm("22w control: changing the recorded entry to 201 IS visible to 22v's read (22v can fail)",
         mutated == ["201"], str(mutated))
+    def server_req_props(sp):
+        comp_ = build(sp, SERVER)[0]
+        return set(comp_["ServerCreateRequest"]["properties"]["server"]["properties"])
+
+    _ex = {"return_reservation_id", "min_count", "max_count"}
+    arm("22zf SAFETY-EXCLUDE (subject): none of return_reservation_id / min_count / max_count is settable on the generated server request",
+        not (_ex & server_req_props(spec)) and len(build(spec, SERVER)[3].excluded) == 3, str(_ex & server_req_props(spec)))
+    _saved_ex = dict(EXCLUDE_FIELDS)
+    EXCLUDE_FIELDS.clear()
+    try:
+        _open = server_req_props(spec)
+    finally:
+        EXCLUDE_FIELDS.update(_saved_ex)
+    arm("22zg control: with the exclusion list EMPTIED the three fields ARE settable (22zf goes red when the exclusion stops firing)",
+        _ex <= _open, str(_ex - _open))
+    EXCLUDE_FIELDS[("POST /servers request", "server.nope")] = "stale"
+    try:
+        _stale = raises(lambda: build(spec, SERVER), "stale entry")
+    finally:
+        del EXCLUDE_FIELDS[("POST /servers request", "server.nope")]
+    arm("22zh a stale EXCLUDE_FIELDS entry REFUSES", _stale)
+    arm("22zi every EXCLUDE_FIELDS entry carries a non-empty reason", all(v.strip() for v in EXCLUDE_FIELDS.values()))
+    _unsel = []
+    for _nm, _cfg in ASSETS.items():
+        _rep = build(spec, _cfg)[3]
+        if any(t[1] == "<root>" for t in _rep.union) and not _rep.excluded:
+            _unsel.append(_nm)
+    arm("22zj an asset whose RESPONSE envelope has alternatives (merged top-level oneOf) must exclude the request field that selects one",
+        _unsel == [], str(_unsel))
+    _m = {"oneOf": [{"properties": {"a": {}}}, {"properties": {"b": {}}}]}
+    _r = Report()
+    merge_object_alternatives(_m, "t", _r, "t response")
+    arm("22zk control: a merge is recorded as a root union (22zj's trigger is real)", any(t[1] == "<root>" for t in _r.union))
     arm("23 the oneOf/anyOf spots left are exactly `swap` in the two responses",
         sorted((w.split(" response")[0], p) for w, p, kw in rep.remaining_union)
         == [("GET /flavors/{id}", "flavor.swap"), ("POST /flavors", "flavor.swap")], str(rep.remaining_union))
