@@ -150,6 +150,9 @@ STATUS_CODE_EXCEPTIONS = {
     ("delete", "/os-aggregates/{id}"): (
         "200", UNCONFIRMED + "; prose says 200 (same line as all four aggregate operations; "
         "read as written, not a typo); upstream's 204 is the outlier"),
+    # server-group: what main had (create 200). Upstream: POST key 201 / prose 200. DELETE is NOT an
+    # exception: key 204 and prose 204 agree.
+    ("post", "/os-server-groups"): ("200", UNCONFIRMED + "; prose says 200"),
     ("post", "/os-keypairs"): ("201", UNCONFIRMED + "; prose lists 200 and 201, the document had 201"),
     ("delete", "/os-keypairs/{name}"): ("202", UNCONFIRMED + "; prose lists 202 and 204, the document had 202"),
 }
@@ -197,7 +200,20 @@ AGGREGATE = dict(
              request=None, response=None),
     ],
 )
-ASSETS = {c["name"]: c for c in (FLAVOR, VOLUME_ATTACHMENT, KEYPAIR, AGGREGATE)}
+SERVER_GROUP = dict(
+    name="server-group",
+    envelope="server_group",
+    title="OpenStack Compute (Nova) - Server Groups",
+    ops=[
+        dict(method="post", path="/os-server-groups", operation_id="createServerGroup",
+             request="ServerGroupCreateRequest", response="ServerGroupCreateResponse"),
+        dict(method="get", path="/os-server-groups/{id}", operation_id="getServerGroup",
+             request=None, response="ServerGroupShowResponse"),
+        dict(method="delete", path="/os-server-groups/{id}", operation_id="deleteServerGroup",
+             request=None, response=None),
+    ],
+)
+ASSETS = {c["name"]: c for c in (FLAVOR, VOLUME_ATTACHMENT, KEYPAIR, AGGREGATE, SERVER_GROUP)}
 
 
 # ---------------------------------------------------------------- selection (T1)
@@ -795,8 +811,25 @@ with the `aggregate` property crdgen derives from the envelope. Aggregate
 operations require the admin role.
 """
 
+SERVER_GROUP_INFO = """
+Derived from the upstream Nova OpenAPI (gtema/openstack) by hack/gen-asset-from-upstream.py;
+see the header comment of this file for every transform applied. The rest of this
+description is carried over verbatim from the hand-written asset it replaces.
+
+Hand-crafted OpenAPI 3.0 subset of the Nova v2.1 Compute API covering the
+Server Group lifecycle (create / get / delete). Server groups express
+(anti-)affinity scheduling policies for instances.
+
+Uses the baseline 2.1 `policies` array form. Nova wraps the payload in a
+`server_group` envelope, so the CR uses `spec.server_group.*`. The CRD Kind
+is `ComputeServerGroup`: crdgen camel-cases the `server_group` envelope
+property to a `ServerGroup` field, so a Kind named `ServerGroup` would
+collide with it.
+"""
+
 INFOS = {"flavor": FLAVOR_INFO, "volume-attachment": VOLUME_ATTACHMENT_INFO, "keypair": KEYPAIR_INFO,
-         "aggregate": AGGREGATE_INFO}
+         "aggregate": AGGREGATE_INFO,
+         "server-group": SERVER_GROUP_INFO}
 
 
 # ------------------------------------------------------------------- self-test
