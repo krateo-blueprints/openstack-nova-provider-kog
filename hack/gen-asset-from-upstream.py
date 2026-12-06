@@ -256,6 +256,7 @@ class Report:
     def __init__(self):
         self.union, self.pattern, self.enum = [], [], []
         self.remaining_union, self.untyped = [], []
+        self.tuple = []         # (where, path): one-element prefixItems tuples rewritten to `items`
         self.strip = []         # (where, path, keyword, value): response-side validation removed
         self.dropped = []      # (where, path, keyword, reason): every keyword we removed or rewrote
         self.microversion = []  # (what, side, picked, [offered but not selected])
@@ -280,6 +281,22 @@ def normalise(node, guide, path, rep, where):
     """In place. `guide` is the response-side node at the same path (or None)."""
     if not isinstance(node, dict):
         return
+    if "prefixItems" in node:
+        # Upstream spells "a list of exactly one policy" as a TUPLE: `items: {}` plus
+        # `prefixItems: [X]` and maxItems 1. Kubernetes structural schemas have no prefixItems, and
+        # oasgen reads `items: {}` as an object item, so left as written the field becomes
+        # `[]object` (measured on server_group.policies: its enum and string type are lost, in spec
+        # AND status). With maxItems 1 and ONE prefix item the tuple is exactly `items: X`.
+        pi = node["prefixItems"]
+        if (isinstance(pi, list) and len(pi) == 1 and isinstance(pi[0], dict)
+                and node.get("maxItems") == 1 and node.get("items") in ({}, None)):
+            node["items"] = pi[0]
+            del node["prefixItems"]
+            rep.dropped.append((where, path, "prefixItems", "K8S-TUPLE"))
+            rep.tuple.append((where, path))
+        else:
+            raise GenError(f"{where} {path}: prefixItems is not a one-element tuple with maxItems 1 "
+                           "and an empty `items`; refusing to guess how to render it")
     for kw in ("oneOf", "anyOf"):
         br = node.get(kw)
         nonnull = [b for b in br if b != {"type": "null"}] if isinstance(br, list) else []
@@ -670,6 +687,9 @@ def render(spec, cfg):
         w("#    listed there carries this risk today (check the rd-*.yaml for this asset).\n")
         for wh, pa in nullable:
             w(f"#     {wh} {pa}\n")
+    w(f"# T2b one-element tuples (prefixItems + maxItems 1) rewritten to `items`: {len(rep.tuple)}\n")
+    for where, p in rep.tuple:
+        w(f"#     {where} {p}\n")
     w(f"# T3 patterns dropped: {len(rep.pattern)}\n")
     for where, p, pat, why in rep.pattern:
         w(f"#     {where} {p}: {why}\n")
@@ -981,6 +1001,19 @@ def self_test(spec_path):
     arm("22f a collapse that would overwrite a sibling keyword REFUSES",
         raises(lambda: normalise({"maxLength": 3, "oneOf": [{"type": "null"}, {"type": "string", "maxLength": 9}]},
                                  {}, "x", Report(), "t"), "would overwrite"))
+    tp = {"type": "array", "items": {}, "maxItems": 1, "prefixItems": [{"type": "string", "enum": ["a"]}]}
+    rt = Report()
+    normalise(tp, {}, "x", rt, "t")
+    arm("22g a one-element prefixItems tuple with maxItems 1 becomes `items: X` (subject)",
+        tp == {"type": "array", "items": {"type": "string", "enum": ["a"]}, "maxItems": 1}
+        and rt.tuple == [("t", "x")] and ("t", "x", "prefixItems", "K8S-TUPLE") in rt.dropped, str(tp))
+    arm("22h control: a 2-element tuple REFUSES (22g can fail)",
+        raises(lambda: normalise({"type": "array", "items": {}, "maxItems": 1,
+                                  "prefixItems": [{"type": "string"}, {"type": "string"}]}, {}, "x", Report(), "t"),
+               "prefixItems"))
+    arm("22i control: a one-element tuple WITHOUT maxItems 1 REFUSES",
+        raises(lambda: normalise({"type": "array", "items": {}, "prefixItems": [{"type": "string"}]},
+                                 {}, "x", Report(), "t"), "prefixItems"))
     arm("23 the oneOf/anyOf spots left are exactly `swap` in the two responses",
         sorted((w.split(" response")[0], p) for w, p, kw in rep.remaining_union)
         == [("GET /flavors/{id}", "flavor.swap"), ("POST /flavors", "flavor.swap")], str(rep.remaining_union))

@@ -10,6 +10,7 @@
 #    OR string; this CRD now REJECTS the string. OpenAPI 3.1 itself would have allowed the union.
 # T2 type unions collapsed to a single type: 0
 # NULLABLE UPSTREAM, NARROWED, response side: 0
+# T2b one-element tuples (prefixItems + maxItems 1) rewritten to `items`: 0
 # T3 patterns dropped: 0
 # T4 enums narrowed: 0
 # T5 success code: upstream contradicts itself; recorded per policy (follow upstream prose), evidence per entry: 2
