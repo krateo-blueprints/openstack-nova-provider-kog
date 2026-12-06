@@ -58,8 +58,10 @@
 #   C carried but UNMEASURED; oasgen emits no non-numeric format per its source at main, unmeasured at the floor, the shape guard on this asset's PR shows any that does: name x1, uri x2
 #   In our pipeline a request `pattern`/bound/enum reaches the CRD (admission validation); a `format` does not (documentation).
 # unexplained drops: 0 (generation refuses on any; see audit_drops)
+# DESCRIPTION NOTES appended where upstream's prose documents values its surviving enum excludes: 0
 # ---- CHANGED BY US (not drops): operationId, requestBody.required: true, per-operation `security`,
-#      security scheme named `apiKey`, `servers`, info.title/description, response codes per T5.
+#      security scheme named `apiKey`, `servers`, info.title/description, response codes per T5,
+#      and the description notes listed above (text ADDED after upstream's own, never edited).
 openapi: 3.1.0
 info:
   title: OpenStack Compute (Nova) - Flavors (derived from upstream)
