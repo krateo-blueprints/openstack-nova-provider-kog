@@ -5,6 +5,7 @@
 #   POST /servers/{server_id}/os-volume_attachments [request] ServersOs_Volume_AttachmentsCreate_20 -> VolumeAttachmentCreateRequest
 #   POST /servers/{server_id}/os-volume_attachments [response] ServersOs_Volume_AttachmentsCreateResponse_20 -> VolumeAttachmentCreateResponse
 #   GET /servers/{server_id}/os-volume_attachments/{volume_id} [response] ServersOs_Volume_AttachmentShowResponse_20 -> VolumeAttachmentShowResponse
+#   PUT /servers/{server_id}/os-volume_attachments/{volume_id} [request] ServersOs_Volume_AttachmentUpdate_20 -> VolumeAttachmentUpdateRequest
 # T2 reason: a CRD field cannot be multi-typed (Kubernetes structural schemas forbid a union
 #    `type`; believed, crdgen says so at v0.6.0). Consequence: upstream accepts e.g. `ram` as integer
 #    OR string; this CRD now REJECTS the string. OpenAPI 3.1 itself would have allowed the union.
@@ -27,8 +28,9 @@
 # T2b one-element tuples (prefixItems + maxItems 1) rewritten to `items`: 0
 # T3 patterns dropped: 0
 # T4 enums narrowed: 0
-# T5 success code: upstream contradicts itself; recorded per policy (follow upstream prose), evidence per entry: 2
+# T5 success code: upstream contradicts itself; recorded per policy (follow upstream prose), evidence per entry: 3
 #     POST /servers/{server_id}/os-volume_attachments: upstream's structured `responses` key says 201, its prose says '200 (microversions 2.0 - 2.100), 202 (microversion 2.101 - )'; recorded 200 (policy: follow upstream's prose); evidence: unconfirmed: not measured against a live Nova; upstream's own prose is microversion-qualified, 200 for 2.0-2.100 which contains 2.1 (the chart sends no microversion header); the structured key (201) stays contradicted
+#     PUT /servers/{server_id}/os-volume_attachments/{volume_id}: upstream's structured `responses` key says 200, its prose says '202'; recorded 202 (policy: follow upstream's prose); evidence: unconfirmed: not measured against a live Nova; prose says 202, upstream's structured key says 200
 #     DELETE /servers/{server_id}/os-volume_attachments/{volume_id}: upstream's structured `responses` key says 204, its prose says '202'; recorded 202 (policy: follow upstream's prose); evidence: unconfirmed: not measured against a live Nova; upstream's 204 is the outlier
 # left as upstream wrote them -- oneOf/anyOf: 0
 # left as upstream wrote them -- untyped `{}` properties: 0
@@ -38,9 +40,10 @@
 #     POST /servers/{server_id}/os-volume_attachments [request] picked ServersOs_Volume_AttachmentsCreate_20; not carried: ServersOs_Volume_AttachmentsCreate_249, ServersOs_Volume_AttachmentsCreate_279
 #     POST /servers/{server_id}/os-volume_attachments [response] picked ServersOs_Volume_AttachmentsCreateResponse_20; not carried: ServersOs_Volume_AttachmentsCreateResponse_270, ServersOs_Volume_AttachmentsCreateResponse_279
 #     GET /servers/{server_id}/os-volume_attachments/{volume_id} [response] picked ServersOs_Volume_AttachmentShowResponse_20; not carried: ServersOs_Volume_AttachmentShowResponse_270, ServersOs_Volume_AttachmentShowResponse_279, ServersOs_Volume_AttachmentShowResponse_289
+#     PUT /servers/{server_id}/os-volume_attachments/{volume_id} [request] picked ServersOs_Volume_AttachmentUpdate_20; not carried: ServersOs_Volume_AttachmentUpdate_285
 # 4 STATUS-CODE  upstream contradicts itself (T5 above)
-# 5 SCOPE  upstream declares 209 operations; this asset exposes 3. Other methods on the
-#     same paths, not exposed: GET /servers/{server_id}/os-volume_attachments, PUT /servers/{server_id}/os-volume_attachments/{id}
+# 5 SCOPE  upstream declares 209 operations; this asset exposes 4. Other methods on the
+#     same paths, not exposed: GET /servers/{server_id}/os-volume_attachments
 # 7 SAFETY-EXCLUDE  declarable request fields deliberately NOT carried (billing/ownership safety, EXCLUDE_FIELDS): 0
 # 6 K8S-DIRECTION  validation keywords stripped from RESPONSE-derived schemas (kept on requests): 6
 #     a request `pattern`/bound/enum constrains what a client may send; in a CRD status it would constrain
@@ -53,7 +56,7 @@
 #     GET /servers/{server_id}/os-volume_attachments/{volume_id} response 200 volumeAttachment.device: pattern='(^/dev/x{0,1}[a-z]{0,1}d{0,1})([a-z]+)[0-9]*$'
 # FORMAT accounting (every `format` carried; none is claimed to be enforced):
 #   A numeric, emitted by oasgen, SHAPES the CRD: none
-#   B measured INERT end to end (uuid: no `format=` on any field derived from our document in the guard fingerprint at 0.54.1 and 0.98.0; oasgen's own scaffolding does carry format, so the guard prints it): uuid x7
+#   B measured INERT end to end (uuid: no `format=` on any field derived from our document in the guard fingerprint at 0.54.1 and 0.98.0; oasgen's own scaffolding does carry format, so the guard prints it): uuid x8
 #   C carried but UNMEASURED; oasgen emits no non-numeric format per its source at main, unmeasured at the floor, the shape guard on this asset's PR shows any that does: none
 #   In our pipeline a request `pattern`/bound/enum reaches the CRD (admission validation); a `format` does not (documentation).
 # unexplained drops: 0 (generation refuses on any; see audit_drops)
@@ -194,6 +197,29 @@ components:
       x-openstack:
         max-ver: '2.69'
         min-ver: '2.0'
+    VolumeAttachmentUpdateRequest:
+      additionalProperties: false
+      properties:
+        volumeAttachment:
+          additionalProperties: false
+          description: |-
+            A dictionary representation of a volume attachment containing the field
+            `volumeId` which is the UUID of the replacement volume, and other fields
+            to update in the attachment.
+          properties:
+            volumeId:
+              description: The UUID of the attached volume.
+              format: uuid
+              type: string
+          required:
+          - volumeId
+          type: object
+      required:
+      - volumeAttachment
+      type: object
+      x-openstack:
+        max-ver: '2.84'
+        min-ver: '2.0'
 security:
   - apiKey: []
 paths:
@@ -310,6 +336,54 @@ paths:
       security:
       - apiKey: []
       summary: Show a detail of a volume attachment
+      tags:
+      - servers
+      x-openstack:
+        min-ver: '2.0'
+    put:
+      description: |-
+        Update a volume attachment.
+
+        Policy default role is ‘rule:admin_or_owner’, its scope is [project], which
+        allow project members or admins to change the fields of an attached volume of
+        a server. Cloud providers can change these permissions through the
+        `policy.yaml` file.
+
+        Normal response codes: 202
+
+        Error response codes: badRequest(400), unauthorized(401), forbidden(403), itemNotFound(404), conflict(409)
+      operationId: updateVolumeAttachment
+      parameters:
+      - description: Path parameter `volume_id` (upstream names it `id`).
+        in: path
+        name: volume_id
+        required: true
+        schema:
+          type: string
+      - description: server_id parameter for /v2.1/servers/{server_id}/os-volume_attachments/{id} API
+        in: path
+        name: server_id
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VolumeAttachmentUpdateRequest'
+        required: true
+      responses:
+        '202':
+          description: Ok
+        '400':
+          description: Error
+        '404':
+          description: Error
+        '409':
+          description: Error
+      security:
+      - apiKey: []
+      summary: Update a volume attachment
       tags:
       - servers
       x-openstack:

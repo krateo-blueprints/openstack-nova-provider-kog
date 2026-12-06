@@ -94,6 +94,35 @@ spec:
             inCustomResource: spec.server_id
           - inPath: volume_id
             inCustomResource: spec.volumeAttachment.volumeId
+      # UPDATE IS A VOLUME SWAP, NOT A FIELD EDIT, and its `volume_id` is mapped
+      # from STATUS where get/delete map it from spec. Upstream's description of
+      # this PUT: the body `volumeId` "is the UUID of the replacement volume",
+      # and the path `{id}` names the volume currently attached. The two must
+      # differ, so they cannot both come from `spec.volumeAttachment.volumeId`
+      # (that would ask Nova to swap a volume for itself). The path takes the
+      # volume the last observation recorded, `status.volumeAttachment.volumeId`
+      # (the generated CRD serves that status field, measured on the shape
+      # guard's fingerprint); the body carries the new spec value. At the 2.1
+      # variant the asset selects, `volumeId` is the ONLY field the body
+      # declares, so `device` (also in the create spec) is not appliable by any
+      # upstream PUT and stays that way.
+      #
+      # NOT MEASURED, and the thing to read first before relying on this: (1) that
+      # status.volumeAttachment.volumeId is populated at the moment update fires;
+      # (2) that the observe path ever reaches update for a changed volumeId at
+      # all, because `get` above addresses the attachment by the NEW spec value
+      # and Nova would answer 404 for a volume that is not attached yet. Nothing
+      # here has run against a real Nova. No find-by verb on purpose, for the
+      # reason given on the other kinds (oasgen 1.9.0 no longer auto-fills query
+      # parameters from same-named spec fields).
+      - action: update
+        method: PUT
+        path: /servers/{server_id}/os-volume_attachments/{volume_id}
+        requestFieldMapping:
+          - inPath: server_id
+            inCustomResource: spec.server_id
+          - inPath: volume_id
+            inCustomResource: status.volumeAttachment.volumeId
       - action: delete
         method: DELETE
         path: /servers/{server_id}/os-volume_attachments/{volume_id}

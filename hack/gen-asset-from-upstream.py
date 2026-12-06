@@ -139,6 +139,11 @@ STATUS_CODE_EXCEPTIONS = {
         "stays contradicted"),
     ("delete", "/servers/{server_id}/os-volume_attachments/{volume_id}"): (
         "202", UNCONFIRMED + "; upstream's 204 is the outlier"),
+    # PUT (the volume swap): upstream key 200 / prose "Normal response codes: 202". Recorded per the
+    # chart's current policy (follow the prose); a separate generator change decides how a key/prose
+    # conflict is declared in future, and this entry is deliberately the old-style single value.
+    ("put", "/servers/{server_id}/os-volume_attachments/{volume_id}"): (
+        "202", UNCONFIRMED + "; prose says 202, upstream's structured key says 200"),
     # keypair: what main had (create 201, delete 202). Upstream: key 201 / prose "200, 201";
     # key 204 / prose "202, 204".
     # aggregate: what main had (create 200, delete 200). Upstream: POST key 201 / prose 200;
@@ -181,6 +186,8 @@ VOLUME_ATTACHMENT = dict(
              request="VolumeAttachmentCreateRequest", response="VolumeAttachmentCreateResponse"),
         dict(method="get", path="/servers/{server_id}/os-volume_attachments/{volume_id}",
              operation_id="getVolumeAttachment", request=None, response="VolumeAttachmentShowResponse"),
+        dict(method="put", path="/servers/{server_id}/os-volume_attachments/{volume_id}",
+             operation_id="updateVolumeAttachment", request="VolumeAttachmentUpdateRequest", response=None),
         dict(method="delete", path="/servers/{server_id}/os-volume_attachments/{volume_id}",
              operation_id="detachVolume", request=None, response=None),
     ],
