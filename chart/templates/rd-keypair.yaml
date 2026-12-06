@@ -41,12 +41,16 @@ spec:
       - keypair.name
     additionalStatusFields:
       - keypair.fingerprint
-      # Nova returns `type` only from microversion 2.2 and this chart sends no
-      # microversion header, so this field is empty on every CR. Kept and
-      # annotated in chart/assets/keypair.yaml rather than dropped -- see the
-      # note there. It was also in the CREATE REQUEST schema until 2026-11-18,
-      # where real Nova answered 400 at 2.1.
-      - keypair.type
+      # keypair.type was here until 2026-12-06. Nova returns `type` only from
+      # microversion 2.2 and this chart requests 2.1, so the field never arrives
+      # and the status entry could never populate: a permanently empty field on a
+      # Ready CR reads as "the vendor returned nothing" when the truth is that we
+      # never asked. It was previously kept and annotated; removed to match
+      # server_group.project_id (rd-server-group.yaml, removed 2026-11-13 for the
+      # same reason). Upstream declares it only in Os_KeypairShowResponse_22
+      # (x-openstack min-ver 2.2), which is not the 2.1 variant chart/assets/keypair.yaml
+      # is generated from. It was also in the CREATE REQUEST schema until
+      # 2026-11-18, where real Nova answered 400 at 2.1.
     verbsDescription:
       - action: create
         method: POST
