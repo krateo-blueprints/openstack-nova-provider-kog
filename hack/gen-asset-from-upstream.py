@@ -51,8 +51,9 @@ WHAT IS TRANSFORMED, each counted and written into the generated file's header:
                          an absent/renamed envelope. Every non-2xx response and operation key is
                          carried. `audit_drops` refuses to emit if upstream declares anything the
                          asset lacks that no recorded transform accounts for. The header lists what
-                         is not carried under five reasons: K8S-UNION, K8S-RE2, MICROVERSION,
-                         STATUS-CODE, SCOPE.
+                         is not carried under six reasons: K8S-UNION, K8S-RE2, MICROVERSION,
+                         STATUS-CODE, SCOPE, K8S-DIRECTION (validation keywords stripped from
+                         response-derived schemas; kept on requests).
   T7 renames             selected schemas get stable unsuffixed names; the security
                          scheme `ApiKeyAuth` is named `apiKey` (what the CRD builder
                          and every other asset here use).
@@ -63,7 +64,8 @@ The OpenAPI version stays 3.1.0 (see the PR description for why).
 Usage:
   hack/gen-asset-from-upstream.py                   print the flavor asset
   hack/gen-asset-from-upstream.py --out FILE        write it
-  hack/gen-asset-from-upstream.py --check           exit 1 if chart/assets/flavor.yaml differs
+  hack/gen-asset-from-upstream.py --asset NAME      choose the asset (flavor, volume-attachment)
+  hack/gen-asset-from-upstream.py --check           exit 1 if any generated chart/assets/*.yaml differs
   hack/gen-asset-from-upstream.py --spec FILE       use a local copy (still sha-checked)
   hack/gen-asset-from-upstream.py --self-test
 """
@@ -105,6 +107,7 @@ SERVER_LINE = '  - url: {{ include "openstack-nova-operator-kog.novaUrl" . }}'
 # is only used when upstream's prose does not state a normal response code.
 FLAVOR = dict(
     name="flavor",
+    envelope="flavor",  # the single top-level property of every body; RD identifiers are `flavor.*`
     title="OpenStack Compute (Nova) - Flavors",
     ops=[
         dict(method="post", path="/flavors", operation_id="createFlavor",
@@ -122,8 +125,28 @@ FLAVOR = dict(
 STATUS_CODE_EXCEPTIONS = {
     ("post", "/flavors"): "200",
     ("delete", "/flavors/{id}"): "202",
+    ("post", "/servers/{server_id}/os-volume_attachments"): "200",
+    ("delete", "/servers/{server_id}/os-volume_attachments/{volume_id}"): "202",
 }
-ENVELOPE = "flavor"  # the single top-level property of every body; RD identifiers are `flavor.*`
+
+VOLUME_ATTACHMENT = dict(
+    name="volume-attachment",
+    envelope="volumeAttachment",
+    # Matches the hand-written asset, which repeats the parameters per operation. NOT shown to
+    # matter: the control's lost warning (PR #366) was caused by the unrenamed `{id}` parameter,
+    # not by placement; this setting only avoids a gratuitous difference.
+    params_at="operation",
+    title="OpenStack Nova \u2014 volume attachments",
+    ops=[
+        dict(method="post", path="/servers/{server_id}/os-volume_attachments", operation_id="attachVolume",
+             request="VolumeAttachmentCreateRequest", response="VolumeAttachmentCreateResponse"),
+        dict(method="get", path="/servers/{server_id}/os-volume_attachments/{volume_id}",
+             operation_id="getVolumeAttachment", request=None, response="VolumeAttachmentShowResponse"),
+        dict(method="delete", path="/servers/{server_id}/os-volume_attachments/{volume_id}",
+             operation_id="detachVolume", request=None, response=None),
+    ],
+)
+ASSETS = {c["name"]: c for c in (FLAVOR, VOLUME_ATTACHMENT)}
 
 
 # ---------------------------------------------------------------- selection (T1)
@@ -166,6 +189,7 @@ class Report:
     def __init__(self):
         self.union, self.pattern, self.enum = [], [], []
         self.remaining_union, self.untyped = [], []
+        self.strip = []         # (where, path, keyword, value): response-side validation removed
         self.dropped = []      # (where, path, keyword, reason): every keyword we removed or rewrote
         self.microversion = []  # (what, side, picked, [offered but not selected])
         self.scope = None
@@ -244,7 +268,7 @@ def normalise(node, guide, path, rep, where):
                   path + "[]", rep, where)
 
 
-def take_schema(spec, name, guide_name, rep, where, new_name):
+def take_schema(spec, name, guide_name, rep, where, new_name, envelope, direction):
     schemas = spec["components"]["schemas"]
     s = copy.deepcopy(schemas[name])
     if "$ref" in str(s):
@@ -255,16 +279,44 @@ def take_schema(spec, name, guide_name, rep, where, new_name):
     # NOT a reason to stop). What must hold is that the envelope the RestDefinition's Kind depends on
     # is present under its own name; a missing or renamed one is the crdgen collision this chart's
     # Kind naming exists to avoid.
-    if ENVELOPE not in props:
-        raise GenError(f"{name}: top-level properties are {sorted(props)}; the `{ENVELOPE}` envelope "
+    if envelope not in props:
+        raise GenError(f"{name}: top-level properties are {sorted(props)}; the `{envelope}` envelope "
                        "the RestDefinition identifiers rely on is absent or renamed")
     guide = copy.deepcopy(schemas[guide_name]) if guide_name else None
     orig = copy.deepcopy(s)
     normalise(s, guide, "", rep, where)
+    if direction == "response":
+        strip_response_validation(s, "", rep, where)
     bad = audit_drops(orig, s, "", where, rep.dropped)
     if bad:
         raise GenError(f"unexplained drop(s) in {name}: {bad}")
     return new_name, s
+
+
+# Validation keywords. On a REQUEST schema they constrain what the client may send, which is right and
+# stays. Upstream reuses one schema shape for both directions, so projected into a CRD *status* the same
+# keyword would constrain what the server may RETURN, which neither Nova nor upstream intends: the
+# meaning inverts silently. That is a category error, not a deviation (reason K8S-DIRECTION).
+# Measured case: upstream's request regex for a volume attachment's `device`
+# `(^/dev/x{0,1}[a-z]{0,1}d{0,1})([a-z]+)[0-9]*$` rejects `/dev/nvme0n1` and `''`, so an NVMe-backed
+# attachment could never reconcile because of our own schema.
+RESPONSE_STRIP = ("pattern", "minLength", "maxLength", "minimum", "maximum", "exclusiveMinimum",
+                  "exclusiveMaximum", "multipleOf", "minItems", "maxItems", "uniqueItems", "enum",
+                  "minProperties", "maxProperties")
+
+
+def strip_response_validation(node, path, rep, where):
+    if not isinstance(node, dict):
+        return
+    for k in RESPONSE_STRIP:
+        if k in node:
+            rep.strip.append((where, path, k, node[k]))
+            rep.dropped.append((where, path, k, "K8S-DIRECTION"))
+            del node[k]
+    for n, sub in (node.get("properties") or {}).items():
+        strip_response_validation(sub, f"{path}.{n}" if path else n, rep, where)
+    if isinstance(node.get("items"), dict):
+        strip_response_validation(node["items"], path + "[]", rep, where)
 
 
 def audit_drops(orig, out, path, where, recorded):
@@ -318,10 +370,35 @@ def success_code(uop, notes, what, recorded=None):
 
 # ------------------------------------------------------------------ generation
 
-def build(spec, cfg=FLAVOR):
+def rename_params(ps, up_path, our_path, what):
+    """Our path template may name a variable differently from upstream (`{volume_id}` vs `{id}`).
+    Variables are matched by POSITION; an unequal count refuses. A parameter that is left declaring
+    the upstream name against our template would be a document with an undeclared `{var}`."""
+    uv = re.findall(r"\{([^}]+)\}", up_path)
+    ov = re.findall(r"\{([^}]+)\}", our_path)
+    if len(uv) != len(ov):
+        raise GenError(f"{what}: path variables differ in count, upstream {uv} vs ours {ov}")
+    m = dict(zip(uv, ov))
+    out = []
+    for p in ps:
+        p = dict(p)
+        if p.get("in") == "path" and p["name"] in m and m[p["name"]] != p["name"]:
+            p["description"] = f"Path parameter `{m[p['name']]}` (upstream names it `{p['name']}`)."
+            p["name"] = m[p["name"]]
+        out.append(p)
+    return out
+
+
+def check_path_params(path, params, what):
+    for v in re.findall(r"\{([^}]+)\}", path):
+        if not any(p.get("in") == "path" and p.get("name") == v for p in params):
+            raise GenError(f"{what}: path variable {{{v}}} has no declared path parameter")
+
+
+def build(spec, cfg):
     schemas = spec["components"]["schemas"]
     rep, notes = Report(), []
-    comp, paths, picks = {}, {}, []
+    comp, paths, picks, sides = {}, {}, [], {}
     for op in cfg["ops"]:
         what = f"{op['method'].upper()} {op['path']}"
         up_path, up_item, uop = upstream_op(spec, op["method"], op["path"])
@@ -344,16 +421,16 @@ def build(spec, cfg=FLAVOR):
             rsp_pick = pick_variant(schemas, ok, f"{what} response")
         if op["request"]:
             req_pick = pick_variant(schemas, uop["requestBody"], f"{what} request")
-            n, s = take_schema(spec, req_pick, rsp_pick, rep, f"{what} request", op["request"])
-            comp[n] = s
+            n, s = take_schema(spec, req_pick, rsp_pick, rep, f"{what} request", op["request"], cfg["envelope"], "request")
+            _put(comp, sides, n, s, "request")
             picks.append((what, "request", req_pick, n))
             entry["requestBody"] = {"required": True, "content": {"application/json": {
                 "schema": {"$ref": f"#/components/schemas/{n}"}}}}
             rep.microversion.append((what, "request", req_pick,
                                      _unselected(schemas, uop["requestBody"], req_pick)))
         if op["response"]:
-            n, s = take_schema(spec, rsp_pick, None, rep, f"{what} response {code}", op["response"])
-            comp[n] = s
+            n, s = take_schema(spec, rsp_pick, None, rep, f"{what} response {code}", op["response"], cfg["envelope"], "response")
+            _put(comp, sides, n, s, "response")
             picks.append((what, "response", rsp_pick, n))
             entry["responses"] = {code: {"description": ok.get("description", "OK"),
                                          "content": {"application/json": {
@@ -367,16 +444,41 @@ def build(spec, cfg=FLAVOR):
                 entry["responses"][str(k)] = copy.deepcopy(v)
         item = paths.setdefault(op["path"], {})
         item[op["method"]] = entry
-        # path-level parameters: resolve upstream's $ref so the asset is self-contained
-        if up_item.get("parameters") and "parameters" not in item:
+        # Parameters: upstream declares them on the PATH ITEM. Where the asset sets
+        # `params_at: operation` they are repeated on each operation instead. Both are valid
+        # OpenAPI; oasgen does NOT treat them alike (see volume-attachment), so placement is
+        # configuration, not derivation.
+        if up_item.get("parameters"):
             ps = []
             for p in up_item["parameters"]:
                 if "$ref" in p:
                     p = spec["components"]["parameters"][p["$ref"].rsplit("/", 1)[1]]
                 ps.append({k: v for k, v in p.items() if k in ("name", "in", "required", "schema", "description")})
-            item["parameters"] = ps
+            ps = rename_params(ps, up_path, op["path"], what)
+            if cfg.get("params_at") == "operation":
+                entry["parameters"] = ps
+            elif "parameters" not in item:
+                item["parameters"] = ps
+    for pth, it in paths.items():
+        for m, o in it.items():
+            if m == "parameters":
+                continue
+            check_path_params(pth, list(it.get("parameters", [])) + list(o.get("parameters", [])),
+                              f"{m.upper()} {pth}")
     rep.scope = scope_summary(spec, cfg)
     return comp, paths, picks, rep, notes
+
+
+def _put(comp, sides, name, s, side):
+    """One component name must be ONE schema, and in ONE direction: a schema shared by a request
+    and a response would be stripped (response) or not (request) depending on walk order."""
+    if sides.get(name, side) != side:
+        raise GenError(f"schema `{name}` is used by both a request and a response; validation "
+                       "keywords are kept on requests and stripped on responses, so it cannot be shared")
+    if name in comp and comp[name] != s:
+        raise GenError(f"two different upstream schemas map to the component name `{name}`")
+    sides[name] = side
+    comp[name] = s
 
 
 def _unselected(schemas, node, picked):
@@ -415,7 +517,7 @@ def dump(obj, indent=0):
     return "".join(pad + ln + "\n" if ln else "\n" for ln in text.rstrip("\n").split("\n"))
 
 
-def render(spec, cfg=FLAVOR):
+def render(spec, cfg):
     comp, paths, picks, rep, notes = build(spec, cfg)
     out = io.StringIO()
     w = out.write
@@ -446,7 +548,7 @@ def render(spec, cfg=FLAVOR):
     w(f"# left as upstream wrote them -- untyped `{{}}` properties: {len(rep.untyped)}\n")
     for where, p in rep.untyped:
         w(f"#     {where} {p}\n")
-    w("# ---- WHAT UPSTREAM DECLARES THAT THIS ASSET DOES NOT CARRY, and why (each is one of five reasons)\n")
+    w("# ---- WHAT UPSTREAM DECLARES THAT THIS ASSET DOES NOT CARRY, and why (each is one of six reasons)\n")
     w("# 1 K8S-UNION  type unions / their enums+patterns   2 K8S-RE2  non-RE2 patterns   (T2-T4 above)\n")
     w("# 3 MICROVERSION  variants other than the one selected for 2.1:\n")
     for what, side, picked, others in rep.microversion:
@@ -455,6 +557,11 @@ def render(spec, cfg=FLAVOR):
     sc = rep.scope
     w(f"# 5 SCOPE  upstream declares {sc['total']} operations; this asset exposes {sc['exposed']}. Other methods on the\n")
     w(f"#     same paths, not exposed: {', '.join(sc['same_path_unexposed']) or '-'}\n")
+    w(f"# 6 K8S-DIRECTION  validation keywords stripped from RESPONSE-derived schemas (kept on requests): {len(rep.strip)}\n")
+    w("#     a request `pattern`/bound/enum constrains what a client may send; in a CRD status it would constrain\n")
+    w("#     what the server may return, which neither Nova nor upstream intends (the meaning inverts).\n")
+    for where, p, k, v in rep.strip:
+        w(f"#     {where} {p}: {k}={v!r}\n")
     w(f"# unexplained drops: 0 (generation refuses on any; see audit_drops)\n")
     w("# ---- CHANGED BY US (not drops): operationId, requestBody.required: true, per-operation `security`,\n")
     w("#      security scheme named `apiKey`, `servers`, info.title/description, response codes per T5.\n")
@@ -462,7 +569,7 @@ def render(spec, cfg=FLAVOR):
     w("info:\n")
     w(f"  title: {cfg['title']} (derived from upstream)\n")
     w("  description: |\n")
-    for ln in INFO.strip("\n").split("\n"):
+    for ln in INFOS[cfg["name"]].strip("\n").split("\n"):
         w(("    " + ln if ln else "") + "\n")
     w(f'  version: "2.{SC.BASELINE_MINOR}"\n')
     w("servers:\n")
@@ -480,7 +587,7 @@ def render(spec, cfg=FLAVOR):
     return out.getvalue()
 
 
-INFO = """
+FLAVOR_INFO = """
 Derived from the upstream Nova OpenAPI (gtema/openstack) for the Flavor lifecycle
 (create / get / delete) by hack/gen-asset-from-upstream.py. See the header comment
 of this file for every transform applied.
@@ -492,6 +599,38 @@ Flavor CREATE/DELETE require the **admin** role (`os_compute_api:os-flavor-manag
 defaults to `rule:context_is_admin`); on a shared public cloud these verbs are
 expected to return 403 while the GET verb keeps working.
 """
+
+VOLUME_ATTACHMENT_INFO = """
+Derived from the upstream Nova OpenAPI (gtema/openstack) by hack/gen-asset-from-upstream.py;
+see the header comment of this file for every transform applied. The rest of this
+description is carried over verbatim from the hand-written asset it replaces.
+
+Attaching an existing Cinder volume to an existing server.
+
+THIS IS THE FIRST KIND IN THIS CHART THAT IS ADDRESSED ENTIRELY FROM `spec`,
+and that is the point of it rather than an accident. Every other kind here
+takes its `get` path parameter from `status.<envelope>.id`, which is
+populated from the create response — so a create that answers `200` with no
+identifier leaves the resource unaddressable and unrecoverable. Measured on
+a real cluster at oasgen 0.74.0 (run 44364522140): `kubectl delete` returns
+0, ZERO DELETEs reach the vendor, and two Warning events report a possible
+orphan. See docs/configuration.md.
+
+A volume attachment cannot do that. Nova addresses it by the VOLUME id —
+`/servers/{server_id}/os-volume_attachments/{volume_id}` — and both values
+are supplied by the caller, not assigned by the vendor. So `get` and
+`delete` read them from `spec` and nothing this kind needs ever comes back
+over the wire.
+
+EVERY FIELD HERE EXISTS AT MICROVERSION 2.1. This chart sends no
+microversion header on any path and Nova resolves a header-less request to
+DEFAULT_API_VERSION, the API minimum. `tag` (2.49 on this body) and
+`delete_on_termination` (2.79) are deliberately absent;
+verify_no_request_field_above_microversion_baseline in scripts/validate.py
+keeps them out.
+"""
+
+INFOS = {"flavor": FLAVOR_INFO, "volume-attachment": VOLUME_ATTACHMENT_INFO}
 
 
 # ------------------------------------------------------------------- self-test
@@ -511,9 +650,9 @@ def self_test(spec_path):
 
     spec = SC.load_spec(spec_path)
     schemas = spec["components"]["schemas"]
-    text = render(spec)
+    text = render(spec, FLAVOR)
     doc = yaml.safe_load(re.sub(r"\{\{.*?\}\}", "http://placeholder.invalid", text))
-    comp, paths, picks, rep, notes = build(spec)
+    comp, paths, picks, rep, notes = build(spec, FLAVOR)
     pk = {(w, s): u for w, s, u, _ in picks}
 
     # 1. variant selection on flavor's sparse sets (the answer a wrong rule would miss)
@@ -544,7 +683,7 @@ def self_test(spec_path):
     mut = copy.deepcopy(spec)
     mut["components"]["schemas"]["FlavorShowResponse_20"]["properties"]["flavor"]["required"].remove("swap")
     arm("7 mutation: drop `swap` from upstream's required and the output loses it",
-        "swap" not in build(mut)[0]["FlavorShowResponse"]["properties"]["flavor"]["required"])
+        "swap" not in build(mut, FLAVOR)[0]["FlavorShowResponse"]["properties"]["flavor"]["required"])
     # 3. envelope
     arm("8 all three bodies have exactly one top-level property: flavor",
         all(set(comp[n]["properties"]) == {"flavor"} for n in comp), str(list(comp)))
@@ -552,7 +691,7 @@ def self_test(spec_path):
     p = mut["components"]["schemas"]["FlavorShowResponse_20"]["properties"]
     p["flavors"] = p.pop("flavor")
     arm("9 mutation: rename the envelope upstream and generation REFUSES",
-        raises(lambda: build(mut), "envelope"))
+        raises(lambda: build(mut, FLAVOR), "envelope"))
     # 4. template line
     tpl = re.findall(r"\{\{.*?\}\}", text)
     arm("10 exactly one `{{ }}` in the output", len(tpl) == 1, str(tpl))
@@ -617,7 +756,7 @@ def self_test(spec_path):
         doc["openapi"] == "3.1.0" and ss == {"apiKey": {"type": "apiKey", "in": "header", "name": "X-Auth-Token"}}, str(ss))
     arm("25 every operation carries security: apiKey",
         all(o.get("security") == [{"apiKey": []}] for it in doc["paths"].values() for m, o in it.items() if m in SC.METHODS))
-    arm("26 deterministic: two renders are byte-identical", render(spec) == text)
+    arm("26 deterministic: two renders are byte-identical", render(spec, FLAVOR) == text)
     arm("27 x-openstack is KEPT on schemas and operations (min-ver provenance)",
         "x-openstack" in comp["FlavorShowResponse"]
         and "x-openstack" in doc["paths"]["/flavors"]["post"], "")
@@ -635,6 +774,28 @@ def self_test(spec_path):
     arm("27e audit control: the same drop with a recorded reason is accepted",
         audit_drops(ex, {"type": "object", "properties": {"a": {"type": "string"}}}, "", "w",
                     [("w", "a", "maxLength", "X")]) == [])
+    # direction: validation kept on requests, stripped from responses
+    r = Report()
+    node = {"type": "string", "pattern": "^a$", "maxLength": 3, "enum": ["a"]}
+    strip_response_validation(node, "x", r, "w")
+    arm("27g response strip removes pattern/bounds/enum and records each as K8S-DIRECTION",
+        node == {"type": "string"} and sorted(k for _, _, k, _ in r.strip) == ["enum", "maxLength", "pattern"]
+        and all(x[3] == "K8S-DIRECTION" for x in r.dropped))
+    mut = copy.deepcopy(spec)
+    mut["components"]["schemas"]["FlavorShowResponse_20"]["properties"]["flavor"]["properties"]["ram"]["maximum"] = 5
+    cm = build(mut, FLAVOR)
+    arm("27h MUTATION: a bound on a RESPONSE property is stripped",
+        "maximum" not in cm[0]["FlavorShowResponse"]["properties"]["flavor"]["properties"]["ram"]
+        and any(k == "maximum" for _, _, k, _ in cm[3].strip))
+    arm("27i control: the SAME keyword on the REQUEST side is kept (ram maximum 2147483647)",
+        comp["FlavorCreateRequest"]["properties"]["flavor"]["properties"]["ram"].get("maximum") == 2147483647)
+    sd = {}
+    cc = {}
+    _put(cc, sd, "S", {"a": 1}, "request")
+    arm("27j a schema shared by a request and a response REFUSES",
+        raises(lambda: _put(cc, sd, "S", {"a": 1}, "response"), "both a request and a response"))
+    arm("27k two different upstream schemas under one component name REFUSE",
+        raises(lambda: _put(cc, sd, "S", {"a": 2}, "request"), "two different upstream schemas"))
     # 8. the conformance check, subject vs control, in the same process
     hand = SC.load_asset(os.path.join(ASSET_DIR, "flavor.yaml"))
     before = SC.compare_asset("flavor.yaml", hand, spec)[0] if "openapi" in hand and hand["openapi"].startswith("3.0") else None
@@ -658,6 +819,42 @@ def self_test(spec_path):
             ok = "SHA256 MISMATCH" in str(e)
         arm("31 a doctored spec is refused before parsing (sha pin)", ok)
 
+    # every asset this script generates, the same properties each time
+    for nm, cfg in sorted(ASSETS.items()):
+        t = render(spec, cfg)
+        d = yaml.safe_load(re.sub(r"\{\{.*?\}\}", "http://placeholder.invalid", t))
+        want_ops = sorted(f"{o['method'].upper()} {o['path']}" for o in cfg["ops"])
+        got_ops = sorted(f"{m.upper()} {p}" for p, it in d["paths"].items() for m in it if m in SC.METHODS)
+        arm(f"G {nm}: exactly the operations configured", got_ops == want_ops, str(got_ops))
+        arm(f"G {nm}: one template line, byte-identical, under servers:",
+            re.findall(r"\{\{.*?\}\}", t) == [SERVER_LINE.strip()[len("- url: "):]]
+            and ("servers:\n" + SERVER_LINE + "\n") in t)
+        arm(f"G {nm}: the committed asset is exactly what is generated",
+            open(os.path.join(ASSET_DIR, nm + ".yaml"), encoding="utf-8").read() == t)
+        found = SC.compare_asset(nm + ".yaml", d, spec)[0]
+        arm(f"G {nm}: conformance has no NOT_IN_UPSTREAM / REQUIRED_OMITTED",
+            not [f for f in found if f["kind"] in ("NOT_IN_UPSTREAM", "REQUIRED_OMITTED")], str(found))
+        arm(f"G {nm}: deterministic and no x-openstack", render(spec, cfg) == t )
+        for pth, it in d["paths"].items():
+            for m_, o_ in it.items():
+                if m_ in SC.METHODS:
+                    ps_ = list(it.get("parameters", [])) + list(o_.get("parameters", []))
+                    miss = [v for v in re.findall(r"\{([^}]+)\}", pth)
+                            if not any(q.get("in") == "path" and q.get("name") == v for q in ps_)]
+                    arm(f"G {nm}: {m_.upper()} {pth} declares every path variable", not miss, str(miss))
+        arm(f"G {nm}: control, a template variable with no parameter is detected",
+            raises(lambda: check_path_params("/a/{x}", [{"in": "path", "name": "y"}], "t"), "no declared path parameter"))
+        mutc = copy.deepcopy(cfg)
+        mutc["envelope"] = "nope"
+        arm(f"G {nm}: mutation, wrong envelope REFUSES", raises(lambda: build(spec, mutc), "envelope"))
+        e = [k for k in STATUS_CODE_EXCEPTIONS if any(k == (o["method"], o["path"]) for o in cfg["ops"])]
+        saved = {k: STATUS_CODE_EXCEPTIONS.pop(k) for k in e}
+        try:
+            arm(f"G {nm}: mutation, removing the recorded code exceptions REFUSES",
+                (not e) or raises(lambda: build(spec, cfg), "refusing to choose"))
+        finally:
+            STATUS_CODE_EXCEPTIONS.update(saved)
+
     width = max(len(n) for n, _, _ in results)
     for n, ok, d in results:
         print(f"{'PASS' if ok else 'FAIL'}  {n:<{width}}" + ("" if ok or not d else f"   [{d[:300]}]"))
@@ -669,6 +866,7 @@ def self_test(spec_path):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--spec")
+    ap.add_argument("--asset", default="flavor", help="which asset to print/write (default flavor)")
     ap.add_argument("--out")
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--self-test", action="store_true")
@@ -683,16 +881,22 @@ def main(argv=None):
                 raise Infra(f"spec file not found: {path}")
             if a.self_test:
                 return self_test(path)
-            out = render(SC.load_spec(path))
-            target = os.path.join(ASSET_DIR, "flavor.yaml")
+            spec = SC.load_spec(path)
             if a.check:
-                with open(target, encoding="utf-8") as f:
-                    cur = f.read()
-                if cur != out:
-                    print(f"DRIFT: {target} differs from what upstream + this generator produce", file=sys.stderr)
-                    return 1
-                print("flavor.yaml is exactly what the generator produces")
-                return 0
+                bad = 0
+                for nm, cfg in sorted(ASSETS.items()):
+                    target = os.path.join(ASSET_DIR, nm + ".yaml")
+                    with open(target, encoding="utf-8") as f:
+                        cur = f.read()
+                    if cur != render(spec, cfg):
+                        print(f"DRIFT: {target} differs from what upstream + this generator produce", file=sys.stderr)
+                        bad = 1
+                    else:
+                        print(f"{nm}.yaml is exactly what the generator produces")
+                return bad
+            if a.asset not in ASSETS:
+                raise GenError(f"--asset must be one of {sorted(ASSETS)}")
+            out = render(spec, ASSETS[a.asset])
             if a.out:
                 with open(a.out, "w", encoding="utf-8") as f:
                     f.write(out)
