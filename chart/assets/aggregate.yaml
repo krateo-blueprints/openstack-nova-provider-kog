@@ -8,7 +8,8 @@
 # T2 reason: a CRD field cannot be multi-typed (Kubernetes structural schemas forbid a union
 #    `type`; believed, crdgen says so at v0.6.0). Consequence: upstream accepts e.g. `ram` as integer
 #    OR string; this CRD now REJECTS the string. OpenAPI 3.1 itself would have allowed the union.
-# T2 type unions collapsed to a single type: 8
+# T2 type unions collapsed to a single type: 9
+#     POST /os-aggregates request aggregate.availability_zone: oneOf null|string -> string
 #     POST /os-aggregates response 200 aggregate.availability_zone: null|string -> string
 #     POST /os-aggregates response 200 aggregate.deleted_at: null|string -> string
 #     POST /os-aggregates response 200 aggregate.updated_at: null|string -> string
@@ -22,8 +23,7 @@
 # T5 success code: upstream contradicts itself; recorded per policy (follow upstream prose), evidence per entry: 2
 #     POST /os-aggregates: upstream's structured `responses` key says 201, its prose says '200'; recorded 200 (policy: follow upstream's prose); evidence: unconfirmed: not measured against a live Nova; prose says 200
 #     DELETE /os-aggregates/{id}: upstream's structured `responses` key says 204, its prose says '200'; recorded 200 (policy: follow upstream's prose); evidence: unconfirmed: not measured against a live Nova; prose says 200 (same line as all four aggregate operations; read as written, not a typo); upstream's 204 is the outlier
-# left as upstream wrote them -- oneOf/anyOf: 1
-#     POST /os-aggregates request aggregate.availability_zone: oneOf
+# left as upstream wrote them -- oneOf/anyOf: 0
 # left as upstream wrote them -- untyped `{}` properties: 0
 # ---- WHAT UPSTREAM DECLARES THAT THIS ASSET DOES NOT CARRY, and why (each is one of six reasons)
 # 1 K8S-UNION  type unions / their enums+patterns   2 K8S-RE2  non-RE2 patterns   (T2-T4 above)
@@ -40,7 +40,7 @@
 # FORMAT accounting (every `format` carried; none is claimed to be enforced):
 #   A numeric, emitted by oasgen, SHAPES the CRD: none
 #   B measured INERT end to end (uuid: no `format=` on any field derived from our document in the guard fingerprint at 0.54.1 and 0.98.0; oasgen's own scaffolding does carry format, so the guard prints it): none
-#   C carried but UNMEASURED; oasgen emits no non-numeric format per its source at main, unmeasured at the floor, the shape guard on this asset's PR shows any that does: date-time x6, name x1
+#   C carried but UNMEASURED; oasgen emits no non-numeric format per its source at main, unmeasured at the floor, the shape guard on this asset's PR shows any that does: az_name x1, date-time x6, name x1
 #   In our pipeline a request `pattern`/bound/enum reaches the CRD (admission validation); a `format` does not (documentation).
 # unexplained drops: 0 (generation refuses on any; see audit_drops)
 # ---- CHANGED BY US (not drops): operationId, requestBody.required: true, per-operation `security`,
@@ -88,12 +88,10 @@ components:
                 availability zone rather than the default returned by the
                 os-availability-zone API. The availability zone must not include ‘:’
                 in its name.
-              oneOf:
-              - type: 'null'
-              - format: az_name
-                maxLength: 255
-                minLength: 1
-                type: string
+              format: az_name
+              maxLength: 255
+              minLength: 1
+              type: string
             name:
               description: The name of the host aggregate.
               format: name

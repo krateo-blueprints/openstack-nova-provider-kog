@@ -264,6 +264,23 @@ def normalise(node, guide, path, rep, where):
     """In place. `guide` is the response-side node at the same path (or None)."""
     if not isinstance(node, dict):
         return
+    for kw in ("oneOf", "anyOf"):
+        br = node.get(kw)
+        nonnull = [b for b in br if b != {"type": "null"}] if isinstance(br, list) else []
+        if isinstance(br, list) and len(br) == 2 and len(nonnull) == 1 and isinstance(nonnull[0], dict):
+            # The OTHER spelling of the K8S-UNION case `[null, X]`: upstream writes a nullable value
+            # as oneOf/anyOf of {type: null} and X. oasgen does not collapse it; left as written it
+            # turns the field into `type=object` (floor) or removes it (platform), measured on
+            # POST /os-aggregates availability_zone in the guard. Same rule as `type: [null, X]`:
+            # keep X, drop the null branch. Only this exact shape; anything else is left and listed.
+            clash = [k for k in nonnull[0] if k in node and node[k] != nonnull[0][k] and k != kw]
+            if clash:
+                raise GenError(f"{where} {path}: {kw} [null, X] collapse would overwrite {clash}")
+            del node[kw]
+            node.update({k: v for k, v in nonnull[0].items()})
+            rep.union.append((where, path, [kw + " null", str(nonnull[0].get("type"))],
+                              str(nonnull[0].get("type"))))
+            rep.dropped.append((where, path, kw, "K8S-UNION"))
     ts = [t for t in _types(node) if t != "null"]
     if isinstance(node.get("type"), list):
         if len(ts) == 1:
@@ -903,6 +920,23 @@ def self_test(spec_path):
     one = {"type": ["boolean", "string"]}
     normalise(one, {}, "x", Report(), "t")
     arm("22b {boolean,string} with a SILENT response -> boolean (the scalar-vs-text rule)", one["type"] == "boolean")
+    nz = {"description": "d", "oneOf": [{"type": "null"}, {"type": "string", "minLength": 1}]}
+    rz = Report()
+    normalise(nz, {}, "x", rz, "t")
+    arm("22c oneOf [null, string] collapses to the string branch (subject), recorded as K8S-UNION",
+        nz == {"description": "d", "type": "string", "minLength": 1} and len(rz.union) == 1
+        and ("t", "x", "oneOf", "K8S-UNION") in rz.dropped, str(nz))
+    two = {"oneOf": [{"type": "integer"}, {"type": "string"}]}
+    r2 = Report()
+    normalise(two, {}, "x", r2, "t")
+    arm("22d control: oneOf of two NON-null branches is left alone and listed (22c can fail)",
+        "oneOf" in two and r2.remaining_union == [("t", "x", "oneOf")] and not r2.union, str(two))
+    three = {"anyOf": [{"type": "null"}, {"type": "string"}, {"type": "integer"}]}
+    normalise(three, {}, "x", Report(), "t")
+    arm("22e control: a 3-branch anyOf with a null is left alone", "anyOf" in three, str(three))
+    arm("22f a collapse that would overwrite a sibling keyword REFUSES",
+        raises(lambda: normalise({"maxLength": 3, "oneOf": [{"type": "null"}, {"type": "string", "maxLength": 9}]},
+                                 {}, "x", Report(), "t"), "would overwrite"))
     arm("23 the oneOf/anyOf spots left are exactly `swap` in the two responses",
         sorted((w.split(" response")[0], p) for w, p, kw in rep.remaining_union)
         == [("GET /flavors/{id}", "flavor.swap"), ("POST /flavors", "flavor.swap")], str(rep.remaining_union))
