@@ -477,6 +477,34 @@ def build(spec, cfg):
     return comp, paths, picks, rep, notes
 
 
+# FORMAT accounting. oasgen emits only the numeric formats into the generated schema (helpers.go,
+# schemaToMap: "other formats remain captured in the description"), so a non-numeric `format` is carried
+# in the ASSET but does not reach the CRD even where Kubernetes would enforce it (ipv4, uuid...).
+FORMAT_NUMERIC = ("int32", "int64", "float", "double")
+# MEASURED inert end to end: PR #366's control carried `format: uuid` (a Kubernetes-known format) and
+# the shape guard, whose fingerprint includes `format`, showed no change at oasgen 0.54.1 or 0.98.0.
+FORMAT_MEASURED_INERT = ("uuid",)
+
+
+def format_class(f):
+    if f in FORMAT_NUMERIC:
+        return "A"
+    if f in FORMAT_MEASURED_INERT:
+        return "B"
+    return "C"
+
+
+def collect_formats(node, path, out):
+    if isinstance(node, dict):
+        if isinstance(node.get("format"), str):
+            out.append((path, node["format"]))
+        for n, sub in (node.get("properties") or {}).items():
+            collect_formats(sub, f"{path}.{n}" if path else n, out)
+        if isinstance(node.get("items"), dict):
+            collect_formats(node["items"], path + "[]", out)
+    return out
+
+
 def _put(comp, sides, name, s, side):
     """One component name must be ONE schema, and in ONE direction: a schema shared by a request
     and a response would be stripped (response) or not (request) depending on walk order."""
@@ -570,6 +598,17 @@ def render(spec, cfg):
     w("#     what the server may return, which neither Nova nor upstream intends (the meaning inverts).\n")
     for where, p, k, v in rep.strip:
         w(f"#     {where} {p}: {k}={v!r}\n")
+    fm = {}
+    for cname, sch in sorted(comp.items()):
+        for pth, f in collect_formats(sch, "", []):
+            fm.setdefault(f, []).append(f"{cname}:{pth}")
+    w("# FORMAT accounting (every `format` carried; none is claimed to be enforced):\n")
+    for cls, label in (("A", "numeric, emitted by oasgen, SHAPES the CRD"),
+                       ("B", "measured INERT end to end (uuid: PR #366 control, guard showed no change at 0.54.1 and 0.98.0)"),
+                       ("C", "carried but UNMEASURED; oasgen emits no non-numeric format per its source at main, "
+                             "unmeasured at the floor, the shape guard on this asset's PR shows any that does")):
+        got = sorted(f for f in fm if format_class(f) == cls)
+        w(f"#   {cls} {label}: {', '.join(f'{f} x{len(fm[f])}' for f in got) or 'none'}\n")
     w(f"# unexplained drops: 0 (generation refuses on any; see audit_drops)\n")
     w("# ---- CHANGED BY US (not drops): operationId, requestBody.required: true, per-operation `security`,\n")
     w("#      security scheme named `apiKey`, `servers`, info.title/description, response codes per T5.\n")
@@ -812,6 +851,20 @@ def self_test(spec_path):
         raises(lambda: _put(cc, sd, "S", {"a": 1}, "response"), "both a request and a response"))
     arm("27k two different upstream schemas under one component name REFUSE",
         raises(lambda: _put(cc, sd, "S", {"a": 2}, "request"), "two different upstream schemas"))
+    # format accounting
+    fl = collect_formats(comp["FlavorShowResponse"], "", [])
+    arm("27l formats are collected from the output (flavor show response carries uri on links)",
+        ("flavor.links[].href", "uri") in fl, str(fl))
+    arm("27m classification: int64 -> A, uuid -> B, ipv4/base64/name -> C",
+        [format_class(x) for x in ("int64", "uuid", "ipv4", "base64", "name")] == ["A", "B", "C", "C", "C"])
+    arm("27n the header states the format accounting and claims nothing is enforced",
+        "# FORMAT accounting" in text and "C carried but UNMEASURED" in text and "uri x" in text)
+    mutf = copy.deepcopy(spec)
+    mutf["components"]["schemas"]["FlavorShowResponse_20"]["properties"]["flavor"]["properties"]["name"]["format"] = "int64"
+    cf = build(mutf, FLAVOR)[0]
+    arm("27o MUTATION: an int64 format added upstream moves into group A of the accounting",
+        any(f == "int64" for _, f in collect_formats(cf["FlavorShowResponse"], "", []))
+        and "int64 x1" in "".join(l for l in render(mutf, FLAVOR).splitlines() if l.startswith("#   A")))
     # 8. the conformance check, subject vs control, in the same process
     hand = SC.load_asset(os.path.join(ASSET_DIR, "flavor.yaml"))
     before = SC.compare_asset("flavor.yaml", hand, spec)[0] if "openapi" in hand and hand["openapi"].startswith("3.0") else None
