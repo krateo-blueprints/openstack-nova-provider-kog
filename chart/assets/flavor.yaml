@@ -27,9 +27,9 @@
 #     POST /flavors request flavor.vcpus: type is integer
 # T4 enums narrowed: 1
 #     POST /flavors request flavor.os-flavor-access:is_public: 22 -> 2 members
-# T5 success code: upstream contradicts itself; recorded JUDGEMENT, UNVERIFIED: 2
-#     POST /flavors: upstream's structured `responses` key says 201, its prose says '200'; JUDGEMENT: 200 (UNVERIFIED against a live Nova)
-#     DELETE /flavors/{id}: upstream's structured `responses` key says 204, its prose says '202'; JUDGEMENT: 202 (UNVERIFIED against a live Nova)
+# T5 success code: upstream contradicts itself; recorded per policy (follow upstream prose), evidence per entry: 2
+#     POST /flavors: upstream's structured `responses` key says 201, its prose says '200'; recorded 200 (policy: follow upstream's prose); evidence: unconfirmed: not measured against a live Nova; prose says 200
+#     DELETE /flavors/{id}: upstream's structured `responses` key says 204, its prose says '202'; recorded 202 (policy: follow upstream's prose); evidence: unconfirmed: not measured against a live Nova; upstream's 204 is the outlier
 # left as upstream wrote them -- oneOf/anyOf: 2
 #     POST /flavors response 200 flavor.swap: anyOf
 #     GET /flavors/{id} response 200 flavor.swap: anyOf

@@ -39,11 +39,11 @@ WHAT IS TRANSFORMED, each counted and written into the generated file's header:
                          is then the whole boolean domain is dropped (it constrains nothing).
   T5 success code        upstream's structured `responses:` keys (201, 204) CONTRADICT its
                          own prose ("Normal response codes: 200" / "202"), so upstream has
-                         no single answer. This is NOT a derivation rule: the two recorded
-                         values in STATUS_CODE_EXCEPTIONS (200, 202) are a JUDGEMENT that
-                         reproduces what main already had, UNVERIFIED against a live Nova.
-                         An unrecorded conflict at any other operation REFUSES to generate;
-                         the generator never prefers prose (or structure) on its own.
+                         no single answer. The generator does not choose: an unrecorded
+                         conflict REFUSES. Every recorded value in STATUS_CODE_EXCEPTIONS
+                         follows upstream's PROSE (the chart's consistent policy), with a
+                         per-entry evidence field; only POST /servers is independently
+                         corroborated, all other entries are "unconfirmed".
   T6 (removed)           `x-openstack` / `x-*` keys are now KEPT: min-ver provenance, and
                          oasgen allowlists only x-kubernetes-* so it ignores the rest.
   ADHERENCE (Diego, 2026-12-06: "100% adherence to upstream"): every top-level property of a body
@@ -118,19 +118,31 @@ FLAVOR = dict(
              request=None, response=None),
     ],
 )
-# JUDGEMENT, not derivation. Upstream's `responses:` key and its own prose disagree at both
-# spots. These values keep what chart/assets already had. UNVERIFIED against a live Nova; a
-# measurement must precede any change. Keyed by (method, path) so a new conflict cannot
-# silently inherit a rule.
+# POLICY, not derivation. Where upstream's structured `responses:` key and its own prose
+# ("Normal response codes: ...") disagree, the chart's documents follow the PROSE; where the prose
+# lists several codes, the one the hand-written document already had. The policy is applied
+# consistently across every asset. The structured key is never preferred: it is the outlier at
+# every delete below (204 vs prose 202). Each entry carries its own evidence, because the
+# policy is independently corroborated at ONE operation only (POST /servers, 202: oasgen
+# warns on exactly that create and on no other, measured against five controls). Everything
+# else is "unconfirmed": not measured against a live Nova. A deleted-at-202 entry has NO
+# secondary signal (oasgen does not warn on it), so a silent regression to 204 would be
+# invisible; the self-test pins that. Keyed by (method, path) so a new conflict cannot silently
+# inherit a rule. Value: (code, evidence).
+UNCONFIRMED = "unconfirmed: not measured against a live Nova"
 STATUS_CODE_EXCEPTIONS = {
-    ("post", "/flavors"): "200",
-    ("delete", "/flavors/{id}"): "202",
-    ("post", "/servers/{server_id}/os-volume_attachments"): "200",
-    ("delete", "/servers/{server_id}/os-volume_attachments/{volume_id}"): "202",
+    ("post", "/flavors"): ("200", UNCONFIRMED + "; prose says 200"),
+    ("delete", "/flavors/{id}"): ("202", UNCONFIRMED + "; upstream's 204 is the outlier"),
+    ("post", "/servers/{server_id}/os-volume_attachments"): (
+        "200", UNCONFIRMED + "; upstream's own prose is microversion-qualified, 200 for 2.0-2.100 "
+        "which contains 2.1 (the chart sends no microversion header); the structured key (201) "
+        "stays contradicted"),
+    ("delete", "/servers/{server_id}/os-volume_attachments/{volume_id}"): (
+        "202", UNCONFIRMED + "; upstream's 204 is the outlier"),
     # keypair: what main had (create 201, delete 202). Upstream: key 201 / prose "200, 201";
     # key 204 / prose "202, 204".
-    ("post", "/os-keypairs"): "201",
-    ("delete", "/os-keypairs/{name}"): "202",
+    ("post", "/os-keypairs"): ("201", UNCONFIRMED + "; prose lists 200 and 201, the document had 201"),
+    ("delete", "/os-keypairs/{name}"): ("202", UNCONFIRMED + "; prose lists 202 and 204, the document had 202"),
 }
 
 VOLUME_ATTACHMENT = dict(
@@ -388,8 +400,9 @@ def success_code(uop, notes, what, recorded=None):
                            f"says 'Normal response codes: {line}' and no exception is recorded "
                            "in STATUS_CODE_EXCEPTIONS; refusing to choose")
         notes.append(f"{what}: upstream's structured `responses` key says {keys[0]}, its prose says "
-                     f"'{line}'; JUDGEMENT: {recorded} (UNVERIFIED against a live Nova)")
-        return recorded
+                     f"'{line}'; recorded {recorded[0]} (policy: follow upstream's prose); "
+                     f"evidence: {recorded[1]}")
+        return recorded[0]
     return str(keys[0])
 
 
@@ -597,7 +610,7 @@ def render(spec, cfg):
     w(f"# T4 enums narrowed: {len(rep.enum)}\n")
     for where, p, a, b in rep.enum:
         w(f"#     {where} {p}: {a} -> {b} members\n")
-    w(f"# T5 success code: upstream contradicts itself; recorded JUDGEMENT, UNVERIFIED: {len(notes)}\n")
+    w(f"# T5 success code: upstream contradicts itself; recorded per policy (follow upstream prose), evidence per entry: {len(notes)}\n")
     for n in notes:
         w(f"#     {n}\n")
     w(f"# left as upstream wrote them -- oneOf/anyOf: {len(rep.remaining_union)}\n")
@@ -814,8 +827,14 @@ def self_test(spec_path):
         raises(lambda: success_code(mv, [], "t"), "200 (microversions 2.0 - 2.100), 202"))
     arm("16e control: a single prose code equal to the key is NOT a conflict",
         success_code({"responses": {"201": {}}, "description": "Normal response codes: 201"}, [], "t") == "201")
-    arm("16b a RECORDED exception is used and reported as UNVERIFIED",
-        success_code(syn2, n2, "t", "200") == "200" and len(n2) == 1 and "UNVERIFIED" in n2[0])
+    arm("16b a RECORDED exception is used and its evidence is reported",
+        success_code(syn2, n2, "t", ("200", UNCONFIRMED)) == "200" and len(n2) == 1
+        and "evidence: unconfirmed" in n2[0])
+    arm("16f every recorded exception is (code, evidence) with a 3-digit code and non-empty evidence",
+        all(isinstance(v, tuple) and len(v) == 2 and re.fullmatch(r"[0-9]{3}", v[0]) and v[1].strip()
+            for v in STATUS_CODE_EXCEPTIONS.values()))
+    arm("16g every recorded DELETE is 202, never upstream's structured 204 (no oasgen warning would flag it)",
+        all(v[0] == "202" for k, v in STATUS_CODE_EXCEPTIONS.items() if k[0] == "delete"))
     # 6. unions / patterns / enums
     flat = yaml.safe_dump(doc)
     arm("17 no list-valued `type` survives in the output",

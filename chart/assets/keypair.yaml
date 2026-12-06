@@ -11,9 +11,9 @@
 # T2 type unions collapsed to a single type: 0
 # T3 patterns dropped: 0
 # T4 enums narrowed: 0
-# T5 success code: upstream contradicts itself; recorded JUDGEMENT, UNVERIFIED: 2
-#     POST /os-keypairs: upstream's structured `responses` key says 201, its prose says '200, 201'; JUDGEMENT: 201 (UNVERIFIED against a live Nova)
-#     DELETE /os-keypairs/{name}: upstream's structured `responses` key says 204, its prose says '202, 204'; JUDGEMENT: 202 (UNVERIFIED against a live Nova)
+# T5 success code: upstream contradicts itself; recorded per policy (follow upstream prose), evidence per entry: 2
+#     POST /os-keypairs: upstream's structured `responses` key says 201, its prose says '200, 201'; recorded 201 (policy: follow upstream's prose); evidence: unconfirmed: not measured against a live Nova; prose lists 200 and 201, the document had 201
+#     DELETE /os-keypairs/{name}: upstream's structured `responses` key says 204, its prose says '202, 204'; recorded 202 (policy: follow upstream's prose); evidence: unconfirmed: not measured against a live Nova; prose lists 202 and 204, the document had 202
 # left as upstream wrote them -- oneOf/anyOf: 0
 # left as upstream wrote them -- untyped `{}` properties: 0
 # ---- WHAT UPSTREAM DECLARES THAT THIS ASSET DOES NOT CARRY, and why (each is one of six reasons)
