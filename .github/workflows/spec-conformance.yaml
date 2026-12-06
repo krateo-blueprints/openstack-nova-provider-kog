@@ -1,0 +1,55 @@
+name: spec-conformance
+
+# REPORT-ONLY comparison of chart/assets/*.yaml against upstream's code-derived
+# Nova spec (gtema/openstack, pinned by commit AND sha256 in
+# hack/spec-conformance.py). See that file's docstring for what is compared and
+# why the applicable variant is "greatest <= 2.1 that the operation references".
+#
+# THIS WORKFLOW MUST NEVER BE A REQUIRED STATUS CHECK, for two reasons:
+#
+#   1. It is NON-BLOCKING by design. Divergences exit 0; the hand-written assets
+#      are allowed to differ from upstream on purpose. Only an instrument
+#      failure (sha mismatch, unreachable file, unparseable asset, failing
+#      self-test) turns the job red.
+#   2. It has a `paths:` filter. A path-filtered WORKFLOW that does not trigger
+#      stays PENDING on unrelated PRs, and a required check that is pending
+#      blocks every such PR. Making this required would block every PR that
+#      does not touch the assets. (A job skipped by its own `if:` reports
+#      success; a whole workflow skipped by a path filter does not.)
+#
+# The job name is specific on purpose; this org has already had four ambiguous
+# job names (`test`, `unit`) collide in branch protection.
+
+on:
+  pull_request:
+    paths:
+      - "chart/assets/**"
+      - "hack/spec-conformance.py"
+      - ".github/workflows/spec-conformance.yaml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  upstream-nova-spec-conformance-report:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install PyYAML
+        run: pip install --quiet pyyaml
+
+      # The instrument is checked before it is trusted: 27 arms covering the
+      # anchored-vs-unanchored variant match (114 vs 159), the sha-mismatch
+      # path, sparse variant selection, and each must-find / must-not-flag
+      # control, each with a mutation that proves the arm can fail.
+      - name: Self-test the conformance check
+        run: python3 -I hack/spec-conformance.py --self-test
+
+      - name: Report divergences from upstream (exit 0 on divergence)
+        run: python3 -I hack/spec-conformance.py
