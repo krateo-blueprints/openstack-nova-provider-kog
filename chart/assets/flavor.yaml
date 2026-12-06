@@ -28,8 +28,8 @@
 # T4 enums narrowed: 1
 #     POST /flavors request flavor.os-flavor-access:is_public: 22 -> 2 members
 # T5 success code: upstream contradicts itself; recorded JUDGEMENT, UNVERIFIED: 2
-#     POST /flavors: upstream's structured `responses` key says 201, its prose says 200; JUDGEMENT: 200 (UNVERIFIED against a live Nova)
-#     DELETE /flavors/{id}: upstream's structured `responses` key says 204, its prose says 202; JUDGEMENT: 202 (UNVERIFIED against a live Nova)
+#     POST /flavors: upstream's structured `responses` key says 201, its prose says '200'; JUDGEMENT: 200 (UNVERIFIED against a live Nova)
+#     DELETE /flavors/{id}: upstream's structured `responses` key says 204, its prose says '202'; JUDGEMENT: 202 (UNVERIFIED against a live Nova)
 # left as upstream wrote them -- oneOf/anyOf: 2
 #     POST /flavors response 200 flavor.swap: anyOf
 #     GET /flavors/{id} response 200 flavor.swap: anyOf
