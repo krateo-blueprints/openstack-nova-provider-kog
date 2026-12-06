@@ -5,6 +5,9 @@
 #   POST /flavors [request] FlavorsCreate_21 -> FlavorCreateRequest
 #   POST /flavors [response] FlavorsCreateResponse_20 -> FlavorCreateResponse
 #   GET /flavors/{id} [response] FlavorShowResponse_20 -> FlavorShowResponse
+# T2 reason: a CRD field cannot be multi-typed (Kubernetes structural schemas forbid a union
+#    `type`; believed, crdgen says so at v0.6.0). Consequence: upstream accepts e.g. `ram` as integer
+#    OR string; this CRD now REJECTS the string. OpenAPI 3.1 itself would have allowed the union.
 # T2 type unions collapsed to a single type: 8
 #     POST /flavors request flavor.OS-FLV-EXT-DATA:ephemeral: integer|string -> integer
 #     POST /flavors request flavor.disk: integer|string -> integer
@@ -24,9 +27,9 @@
 #     POST /flavors request flavor.vcpus: type is integer
 # T4 enums narrowed: 1
 #     POST /flavors request flavor.os-flavor-access:is_public: 22 -> 2 members
-# T5 success code taken from upstream prose, not its `responses` key: 2
-#     POST /flavors: upstream `responses` declares 201 but its own description says 'Normal response codes: 200'; using 200
-#     DELETE /flavors/{id}: upstream `responses` declares 204 but its own description says 'Normal response codes: 202'; using 202
+# T5 success code: upstream contradicts itself; recorded JUDGEMENT, UNVERIFIED: 2
+#     POST /flavors: upstream's structured `responses` key says 201, its prose says 200; JUDGEMENT: 200 (UNVERIFIED against a live Nova)
+#     DELETE /flavors/{id}: upstream's structured `responses` key says 204, its prose says 202; JUDGEMENT: 202 (UNVERIFIED against a live Nova)
 # left as upstream wrote them -- oneOf/anyOf: 2
 #     POST /flavors response 200 flavor.swap: anyOf
 #     GET /flavors/{id} response 200 flavor.swap: anyOf

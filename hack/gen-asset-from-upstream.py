@@ -18,8 +18,14 @@ WHAT IS TRANSFORMED, each counted and written into the generated file's header:
   T1 variant selection   request/response oneOf of `_2<minor>` variants -> the one
                          schema for 2.1 (greatest <= 2.1 that the operation offers).
   T2 type unions         upstream's REQUEST schemas are validators and accept string
-                         spellings (`type: [integer, string]`). A CRD field cannot
-                         be multi-typed, so each union is collapsed to the type the
+                         spellings (`type: [integer, string]`). Nova accepts `ram` as an
+                         integer OR a string; our CRD will now REJECT the string (a
+                         behaviour change). The OpenAPI version does not force this (3.1
+                         allows type arrays). The reason is believed to be that Kubernetes
+                         structural schemas forbid a union `type`, and crdgen refuses
+                         multiple types ("crdgen cannot handle multiple schema types",
+                         v0.6.0; not re-measured against the crdgen the smoke arms use).
+                         A CRD field cannot be multi-typed, so each union is collapsed to the type the
                          SAME property has in that operation's response schema; if the
                          response is silent and the union is {one scalar, string}, the
                          scalar (the string member is the text spelling of the same value,
@@ -30,9 +36,13 @@ WHAT IS TRANSFORMED, each counted and written into the generated file's header:
                          the API server compiles CRD patterns as RE2 and refuses the
                          whole CRD otherwise; oasgen would also warn -> schemaWarning).
   T4 enum                enum members of the wrong collapsed type are removed.
-  T5 success code        upstream's `responses:` keys (201, 204) CONTRADICT its own
-                         prose ("Normal response codes: 200" / "202"). The prose is
-                         used, and the contradiction is reported.
+  T5 success code        upstream's structured `responses:` keys (201, 204) CONTRADICT its
+                         own prose ("Normal response codes: 200" / "202"), so upstream has
+                         no single answer. This is NOT a derivation rule: the two recorded
+                         values in STATUS_CODE_EXCEPTIONS (200, 202) are a JUDGEMENT that
+                         reproduces what main already had, UNVERIFIED against a live Nova.
+                         An unrecorded conflict at any other operation REFUSES to generate;
+                         the generator never prefers prose (or structure) on its own.
   T6 x-openstack         upstream-internal extension keys are dropped.
   T7 renames             selected schemas get stable unsuffixed names; the security
                          scheme `ApiKeyAuth` is named `apiKey` (what the CRD builder
@@ -96,6 +106,14 @@ FLAVOR = dict(
              request=None, response=None),
     ],
 )
+# JUDGEMENT, not derivation. Upstream's `responses:` key and its own prose disagree at both
+# spots. These values keep what chart/assets already had. UNVERIFIED against a live Nova; a
+# measurement must precede any change. Keyed by (method, path) so a new conflict cannot
+# silently inherit a rule.
+STATUS_CODE_EXCEPTIONS = {
+    ("post", "/flavors"): "200",
+    ("delete", "/flavors/{id}"): "202",
+}
 ENVELOPE = "flavor"  # the single top-level property of every body; RD identifiers are `flavor.*`
 
 
@@ -228,7 +246,7 @@ def take_schema(spec, name, guide_name, rep, where, new_name):
 CODES_RE = re.compile(r"Normal response codes?:\s*([0-9]{3})(?![0-9])")
 
 
-def success_code(uop, notes, what):
+def success_code(uop, notes, what, recorded=None):
     keys = [k for k in uop.get("responses", {}) if str(k).startswith("2")]
     if len(keys) != 1:
         raise GenError(f"{what}: expected exactly one 2xx response upstream, got {keys}")
@@ -236,9 +254,14 @@ def success_code(uop, notes, what):
     if not m:
         return str(keys[0])
     if m.group(1) != str(keys[0]):
-        notes.append(f"{what}: upstream `responses` declares {keys[0]} but its own description says "
-                     f"'Normal response codes: {m.group(1)}'; using {m.group(1)}")
-    return m.group(1)
+        if recorded is None:
+            raise GenError(f"{what}: upstream `responses` declares {keys[0]} but its own description "
+                           f"says 'Normal response codes: {m.group(1)}' and no exception is recorded "
+                           "in STATUS_CODE_EXCEPTIONS; refusing to choose")
+        notes.append(f"{what}: upstream's structured `responses` key says {keys[0]}, its prose says "
+                     f"{m.group(1)}; JUDGEMENT: {recorded} (UNVERIFIED against a live Nova)")
+        return recorded
+    return str(keys[0])
 
 
 # ------------------------------------------------------------------ generation
@@ -260,7 +283,7 @@ def build(spec, cfg=FLAVOR):
         entry["security"] = [{"apiKey": []}]
 
         rsp_name = rsp_pick = None
-        code = success_code(uop, notes, what)
+        code = success_code(uop, notes, what, STATUS_CODE_EXCEPTIONS.get((op["method"], op["path"])))
         ok = [v for k, v in uop["responses"].items() if str(k).startswith("2")][0]
         if op["response"]:
             rsp_pick = pick_variant(schemas, ok, f"{what} response")
@@ -321,6 +344,9 @@ def render(spec, cfg=FLAVOR):
     w(f"# variant: greatest `_2<minor>` <= 2.{SC.BASELINE_MINOR} among the schemas each operation offers\n")
     for what, side, up, mine in picks:
         w(f"#   {what} [{side}] {up} -> {mine}\n")
+    w("# T2 reason: a CRD field cannot be multi-typed (Kubernetes structural schemas forbid a union\n")
+    w("#    `type`; believed, crdgen says so at v0.6.0). Consequence: upstream accepts e.g. `ram` as integer\n")
+    w("#    OR string; this CRD now REJECTS the string. OpenAPI 3.1 itself would have allowed the union.\n")
     w(f"# T2 type unions collapsed to a single type: {len(rep.union)}\n")
     for where, p, old, new in rep.union:
         w(f"#     {where} {p}: {'|'.join(old)} -> {new}\n")
@@ -330,7 +356,7 @@ def render(spec, cfg=FLAVOR):
     w(f"# T4 enums narrowed: {len(rep.enum)}\n")
     for where, p, a, b in rep.enum:
         w(f"#     {where} {p}: {a} -> {b} members\n")
-    w(f"# T5 success code taken from upstream prose, not its `responses` key: {len(notes)}\n")
+    w(f"# T5 success code: upstream contradicts itself; recorded JUDGEMENT, UNVERIFIED: {len(notes)}\n")
     for n in notes:
         w(f"#     {n}\n")
     w(f"# left as upstream wrote them -- oneOf/anyOf: {len(rep.remaining_union)}\n")
@@ -452,7 +478,7 @@ def self_test(spec_path):
         ops == ["DELETE /flavors/{id}", "GET /flavors/{id}", "POST /flavors"], str(ops))
     codes = {f"{m.upper()} {p}": sorted(o["responses"]) for p, it in doc["paths"].items()
              for m, o in it.items() if m in SC.METHODS}
-    arm("14 success codes 200 / 200 / 202 (upstream `responses` says 201 / 200 / 204)",
+    arm("14 success codes 200 / 200 / 202 = the recorded judgement (upstream `responses` says 201 / 200 / 204)",
         codes == {"POST /flavors": ["200"], "GET /flavors/{id}": ["200"], "DELETE /flavors/{id}": ["202"]},
         str(codes))
     syn = {"responses": {"201": {}}, "description": "no prose here"}
@@ -460,7 +486,10 @@ def self_test(spec_path):
         success_code(syn, [], "t") == "201")
     syn2 = {"responses": {"201": {}}, "description": "Normal response codes: 200"}
     n2 = []
-    arm("16 control: prose that disagrees wins AND is reported", success_code(syn2, n2, "t") == "200" and len(n2) == 1)
+    arm("16 an UNRECORDED conflict refuses (no 'prefer prose' rule)",
+        raises(lambda: success_code(syn2, [], "t"), "refusing to choose"))
+    arm("16b a RECORDED exception is used and reported as UNVERIFIED",
+        success_code(syn2, n2, "t", "200") == "200" and len(n2) == 1 and "UNVERIFIED" in n2[0])
     # 6. unions / patterns / enums
     flat = yaml.safe_dump(doc)
     arm("17 no list-valued `type` survives in the output",
