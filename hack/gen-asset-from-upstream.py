@@ -643,6 +643,17 @@ def render(spec, cfg):
     w(f"# T2 type unions collapsed to a single type: {len(rep.union)}\n")
     for where, p, old, new in rep.union:
         w(f"#     {where} {p}: {'|'.join(old)} -> {new}\n")
+    nullable = [(wh, pa) for wh, pa, old, new in rep.union if "response" in wh and
+                any(o == "null" or o.endswith(" null") for o in old)]
+    w(f"# NULLABLE UPSTREAM, NARROWED, response side: {len(nullable)}\n")
+    if nullable:
+        w("#    Upstream allows `null` here and Nova does return it (e.g. an unset availability_zone, an\n")
+        w("#    undeleted aggregate's deleted_at). The schema now says a non-null type, so a status write of\n")
+        w("#    `null` would be REFUSED (the server.image failure). None of these may be added to a\n")
+        w("#    RestDefinition's additionalStatusFields without handling the null first; one that is ALREADY\n")
+        w("#    listed there carries this risk today (check the rd-*.yaml for this asset).\n")
+        for wh, pa in nullable:
+            w(f"#     {wh} {pa}\n")
     w(f"# T3 patterns dropped: {len(rep.pattern)}\n")
     for where, p, pat, why in rep.pattern:
         w(f"#     {where} {p}: {why}\n")

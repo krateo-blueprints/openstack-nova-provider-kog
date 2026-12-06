@@ -12,6 +12,14 @@
 #     POST /servers/{server_id}/os-volume_attachments request volumeAttachment.device: null|string -> string
 #     POST /servers/{server_id}/os-volume_attachments response 200 volumeAttachment.device: null|string -> string
 #     GET /servers/{server_id}/os-volume_attachments/{volume_id} response 200 volumeAttachment.device: null|string -> string
+# NULLABLE UPSTREAM, NARROWED, response side: 2
+#    Upstream allows `null` here and Nova does return it (e.g. an unset availability_zone, an
+#    undeleted aggregate's deleted_at). The schema now says a non-null type, so a status write of
+#    `null` would be REFUSED (the server.image failure). None of these may be added to a
+#    RestDefinition's additionalStatusFields without handling the null first; one that is ALREADY
+#    listed there carries this risk today (check the rd-*.yaml for this asset).
+#     POST /servers/{server_id}/os-volume_attachments response 200 volumeAttachment.device
+#     GET /servers/{server_id}/os-volume_attachments/{volume_id} response 200 volumeAttachment.device
 # T3 patterns dropped: 0
 # T4 enums narrowed: 0
 # T5 success code: upstream contradicts itself; recorded per policy (follow upstream prose), evidence per entry: 2

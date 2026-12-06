@@ -17,6 +17,7 @@
 #     POST /flavors request flavor.rxtx_factor: number|string -> number
 #     POST /flavors request flavor.swap: integer|string -> integer
 #     POST /flavors request flavor.vcpus: integer|string -> integer
+# NULLABLE UPSTREAM, NARROWED, response side: 0
 # T3 patterns dropped: 7
 #     POST /flavors request flavor.OS-FLV-EXT-DATA:ephemeral: type is integer
 #     POST /flavors request flavor.disk: type is integer
