@@ -54,7 +54,7 @@ WHAT IS TRANSFORMED, each counted and written into the generated file's header:
                          an absent/renamed envelope. Every non-2xx response and operation key is
                          carried. `audit_drops` refuses to emit if upstream declares anything the
                          asset lacks that no recorded transform accounts for. The header lists what
-                         is not carried under six reasons: K8S-UNION, K8S-RE2, MICROVERSION,
+                         is not carried under numbered reasons (an asset lists those that apply; the count is deliberately not stated): K8S-UNION, K8S-RE2, MICROVERSION,
                          STATUS-CODE, SCOPE, K8S-DIRECTION (validation keywords stripped from
                          response-derived schemas; kept on requests).
   T7 renames             selected schemas get stable unsuffixed names; the security
@@ -1044,7 +1044,7 @@ def render(spec, cfg):
     w(f"# left as upstream wrote them -- untyped `{{}}` properties: {len(rep.untyped)}\n")
     for where, p in rep.untyped:
         w(f"#     {where} {p}\n")
-    w(f"# ---- WHAT UPSTREAM DECLARES THAT THIS ASSET DOES NOT CARRY, and why (each is one of {'eight' if cfg['name'] in NOT_WIRED else 'seven'} reasons)\n")
+    w(f"# ---- WHAT UPSTREAM DECLARES THAT THIS ASSET DOES NOT CARRY, and why (each is one of the numbered reasons below)\n")
     w("# 1 K8S-UNION  type unions / their enums+patterns   2 K8S-RE2  non-RE2 patterns   (T2-T4 above)\n")
     w("# 3 MICROVERSION  variants other than the one selected for 2.1:\n")
     for what, side, picked, others in rep.microversion:

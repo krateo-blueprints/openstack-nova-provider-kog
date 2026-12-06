@@ -58,7 +58,7 @@
 # left as upstream wrote them -- oneOf/anyOf: 1
 #     PUT /os-aggregates/{id} request aggregate: anyOf
 # left as upstream wrote them -- untyped `{}` properties: 0
-# ---- WHAT UPSTREAM DECLARES THAT THIS ASSET DOES NOT CARRY, and why (each is one of seven reasons)
+# ---- WHAT UPSTREAM DECLARES THAT THIS ASSET DOES NOT CARRY, and why (each is one of the numbered reasons below)
 # 1 K8S-UNION  type unions / their enums+patterns   2 K8S-RE2  non-RE2 patterns   (T2-T4 above)
 # 3 MICROVERSION  variants other than the one selected for 2.1:
 #     POST /os-aggregates [request] picked Os_AggregatesCreate_21; not carried: Os_AggregatesCreate_20
