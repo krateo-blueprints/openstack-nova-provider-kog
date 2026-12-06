@@ -982,6 +982,14 @@ def self_test(spec_path):
         finally:
             STATUS_CODE_EXCEPTIONS.update(saved)
 
+    names = [n for n, _, _ in results]
+
+    def dups(xs):
+        return sorted({t for t in xs if xs.count(t) > 1})
+
+    arm("00 every arm label is unique (a failure names exactly one arm)", not dups(names), str(dups(names)))
+    arm("00b control: the same predicate DOES flag a repeated label (00 can fail)", dups(["a", "a", "b"]) == ["a"])
+
     width = max(len(n) for n, _, _ in results)
     for n, ok, d in results:
         print(f"{'PASS' if ok else 'FAIL'}  {n:<{width}}" + ("" if ok or not d else f"   [{d[:300]}]"))

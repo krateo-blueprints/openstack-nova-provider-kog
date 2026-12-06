@@ -654,6 +654,15 @@ def self_test(spec_path):
     arm("26 engine: matching fragment -> 0 findings; wrong fragment -> NOT_IN_UPSTREAM + REQUIRED_OMITTED",
         not ctx.findings and sorted(f["kind"] for f in ctx2.findings) == ["NOT_IN_UPSTREAM", "REQUIRED_OMITTED"])
 
+    # The arm label is the failure report, so it must name exactly one arm. Checked as a PREFIX
+    # token ("12", "12b") and as the full text.
+    toks = [n.split()[0] for n, _, _ in results]
+    def dups(xs):
+        return sorted({t for t in xs if xs.count(t) > 1})
+
+    arm("00 every arm label's leading token is unique (a failure names exactly one arm)", not dups(toks), str(dups(toks)))
+    arm("00b control: the same predicate DOES flag a repeated token (00 can fail)", dups(["1", "1", "2"]) == ["1"])
+
     width = max(len(n) for n, _, _ in results)
     for n, ok, d in results:
         print(f"{'PASS' if ok else 'FAIL'}  {n:<{width}}" + ("" if ok or not d else f"   [{d[:200]}]"))
