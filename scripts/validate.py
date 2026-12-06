@@ -3640,7 +3640,7 @@ def verify_no_request_field_above_microversion_baseline(errors):
 
 
 def verify_network_port_is_declared(errors):
-    """`Network.port` must stay declared in server.yaml, as a 2.1 string.
+    """`port` must stay declared on the server create request's networks item, as a string.
 
     WHY THIS EXISTS AND WHAT IT ADDS. The microversion screen
     (verify_no_request_field_above_microversion_baseline) already has the
@@ -3651,58 +3651,71 @@ def verify_network_port_is_declared(errors):
     accepts everything. So the direction that is worth asserting here is
     PRESENCE: Nova's networks item is `additionalProperties: False`, and
     without this field a Composition cannot boot on a pre-created port
-    (issue #283). A later tidy-up of the Network component must not drop it.
+    (issue #283). A later tidy-up must not drop it.
 
     It also asserts `port` is NOT annotated above the baseline, because the
     claim that it needs no gate rests on it being a 2.1 field.
+
+    WHERE IT LOOKS. server.yaml is derived from upstream, which INLINES the networks item under
+    ServerCreateRequest.server.networks.items instead of naming a `Network` component, so the item
+    is located by that path in the parsed document, not by a component name or by indentation. The
+    check does NOT assert `format: uuid` on `port`: a `format` is inert in this pipeline (#369),
+    so asserting it would assert something that changes nothing.
     """
     import re
 
+    import yaml
+
     path = os.path.join("chart", "assets", "server.yaml")
 
-    def judge(text):
-        """(found_port, port_type, port_annotation) from the Network block."""
-        m = re.search(r'^    Network:\s*\n((?:(?:        |      \w).*\n|\s*\n|\s*#.*\n)+)',
-                      text, re.M)
-        if not m:
-            return (None, None, None)
-        block = m.group(1)
-        pm = re.search(r'^        port:\s*\n((?:          .*\n|\s*\n)+)', block, re.M)
-        if not pm:
-            return (False, None, None)
-        body = pm.group(1)
-        t = re.search(r'^          type:\s*(\S+)', body, re.M)
-        a = re.search(r'x-nova-microversion:\s*"?([0-9.]+)"?', body)
-        return (True, t.group(1) if t else None, a.group(1) if a else None)
+    def parse(text):
+        return yaml.safe_load(re.sub(r"\{\{.*?\}\}", "http://placeholder.invalid", text))
 
-    # CONTROL: judge() must report ABSENT for a Network without port and
-    # PRESENT for one with it, so a passing sweep is about the code that runs.
-    without = ('components:\n  schemas:\n    Network:\n      type: object\n'
-               '      properties:\n        uuid:\n          type: string\n'
-               '    Other:\n      type: object\n')
-    with_port = without.replace('    Other:',
-                                '        port:\n          type: string\n    Other:')
-    if judge(without)[0] is not False or judge(with_port)[:2] != (True, "string"):
-        errors.append("validate.py: the Network.port screen cannot tell a Network "
-                      "with `port` from one without it (got %r and %r)."
-                      % (judge(without), judge(with_port)))
+    def judge(doc):
+        """(found_port, port_type, port_annotation); (None, None, None) when there is no networks item."""
+        try:
+            item = (doc["components"]["schemas"]["ServerCreateRequest"]["properties"]["server"]
+                    ["properties"]["networks"]["items"])
+            props = item["properties"]
+        except (KeyError, TypeError):
+            return (None, None, None)
+        port = props.get("port")
+        if not isinstance(port, dict):
+            return (False, None, None)
+        t = port.get("type")
+        a = port.get("x-nova-microversion")
+        return (True, t, str(a) if a is not None else None)
+
+    # CONTROL: judge() must report ABSENT for a networks item without port, PRESENT for one with it,
+    # and NO ITEM for a document without networks, so a passing sweep is about the code that runs.
+    def doc_with(props):
+        return {"components": {"schemas": {"ServerCreateRequest": {"properties": {"server": {
+            "properties": {"networks": {"items": {"properties": props}}}}}}}}}
+
+    without = doc_with({"uuid": {"type": "string"}})
+    with_port = doc_with({"uuid": {"type": "string"}, "port": {"type": "string"}})
+    if (judge(without)[0] is not False or judge(with_port)[:2] != (True, "string")
+            or judge({"components": {"schemas": {}}})[0] is not None):
+        errors.append("validate.py: the networks.port screen cannot tell an item with `port` from one "
+                      "without it (got %r, %r and %r)." % (judge(without), judge(with_port),
+                                                           judge({"components": {"schemas": {}}})))
         return
 
-    found, ptype, ann = judge(open(path, encoding="utf-8").read())
+    found, ptype, ann = judge(parse(open(path, encoding="utf-8").read()))
     if found is None:
-        errors.append(f"{path}: no `Network` component found, so this screen "
+        errors.append(f"{path}: no ServerCreateRequest.server.networks.items found, so this screen "
                       f"swept nothing. An empty sweep is not a clean result.")
     elif not found:
-        errors.append(f"{path}: `Network` no longer declares `port`. Nova's "
+        errors.append(f"{path}: the networks item no longer declares `port`. Nova's "
                       f"networks item is additionalProperties:false, so without "
                       f"it a Composition cannot boot on a pre-created Neutron "
                       f"port (issue #283).")
     else:
         if ptype != "string":
-            errors.append(f"{path}: `Network.port` has type {ptype!r}; Nova "
+            errors.append(f"{path}: `networks[].port` has type {ptype!r}; Nova "
                           f"takes a uuid string (or null).")
         if ann is not None:
-            errors.append(f"{path}: `Network.port` is annotated microversion "
+            errors.append(f"{path}: `networks[].port` is annotated microversion "
                           f"{ann}, but it is a 2.1 field in Nova's base create "
                           f"schema.")
 

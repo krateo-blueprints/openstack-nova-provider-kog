@@ -9,6 +9,10 @@
 #    `type`; believed, crdgen says so at v0.6.0). Consequence: upstream accepts e.g. `ram` as integer
 #    OR string; this CRD now REJECTS the string. OpenAPI 3.1 itself would have allowed the union.
 # T2 type unions collapsed to a single type: 0
+# T2a per-field union JUDGEMENTS (UNION_PICK; not derived): 0
+# T2d oneOf/anyOf collapsed by branch type; keywords of the dropped branches: 0
+# T2e patternProperties (one key regex, no `properties`) -> additionalProperties; the KEY regex is lost: 0
+# T2f request-side null KEPT as `nullable: true` (NULLABLE_KEEP): 0
 # NULLABLE UPSTREAM, NARROWED, response side: 0
 # T2b one-element tuples (prefixItems + maxItems 1) rewritten to `items`: 0
 # T3 patterns dropped: 0
@@ -18,7 +22,7 @@
 #     DELETE /os-keypairs/{name}: upstream's structured `responses` key says 204, its prose says '202, 204'; recorded 202 (policy: follow upstream's prose); evidence: unconfirmed: not measured against a live Nova; prose lists 202 and 204, the document had 202
 # left as upstream wrote them -- oneOf/anyOf: 0
 # left as upstream wrote them -- untyped `{}` properties: 0
-# ---- WHAT UPSTREAM DECLARES THAT THIS ASSET DOES NOT CARRY, and why (each is one of six reasons)
+# ---- WHAT UPSTREAM DECLARES THAT THIS ASSET DOES NOT CARRY, and why (each is one of seven reasons)
 # 1 K8S-UNION  type unions / their enums+patterns   2 K8S-RE2  non-RE2 patterns   (T2-T4 above)
 # 3 MICROVERSION  variants other than the one selected for 2.1:
 #     POST /os-keypairs [request] picked Os_KeypairsCreate_21; not carried: Os_KeypairsCreate_20, Os_KeypairsCreate_210, Os_KeypairsCreate_22, Os_KeypairsCreate_292
@@ -27,12 +31,17 @@
 # 4 STATUS-CODE  upstream contradicts itself (T5 above)
 # 5 SCOPE  upstream declares 209 operations; this asset exposes 3. Other methods on the
 #     same paths, not exposed: GET /os-keypairs
-# 6 K8S-DIRECTION  validation keywords stripped from RESPONSE-derived schemas (kept on requests): 6
+# 7 SAFETY-EXCLUDE  declarable request fields deliberately NOT carried (billing/ownership safety, EXCLUDE_FIELDS): 0
+# 6 K8S-DIRECTION  validation keywords stripped from RESPONSE-derived schemas (kept on requests): 10
 #     a request `pattern`/bound/enum constrains what a client may send; in a CRD status it would constrain
 #     what the server may return, which neither Nova nor upstream intends (the meaning inverts).
+#     POST /os-keypairs response 201 : required=['keypair']
+#     POST /os-keypairs response 201 keypair: required=['fingerprint', 'name', 'public_key', 'user_id']
 #     POST /os-keypairs response 201 keypair.user_id: pattern='^[a-zA-Z0-9-]*$'
 #     POST /os-keypairs response 201 keypair.user_id: minLength=1
 #     POST /os-keypairs response 201 keypair.user_id: maxLength=255
+#     GET /os-keypairs/{name} response 200 : required=['keypair']
+#     GET /os-keypairs/{name} response 200 keypair: required=['created_at', 'deleted', 'deleted_at', 'fingerprint', 'id', 'name', 'public_key', 'updated_at', 'user_id']
 #     GET /os-keypairs/{name} response 200 keypair.user_id: pattern='^[a-zA-Z0-9-]*$'
 #     GET /os-keypairs/{name} response 200 keypair.user_id: minLength=1
 #     GET /os-keypairs/{name} response 200 keypair.user_id: maxLength=255
@@ -151,14 +160,7 @@ components:
             user_id:
               description: The user_id for a keypair.
               type: string
-          required:
-          - fingerprint
-          - name
-          - public_key
-          - user_id
           type: object
-      required:
-      - keypair
       type: object
       x-openstack:
         max-ver: '2.1'
@@ -219,19 +221,7 @@ components:
             user_id:
               description: The user_id for a keypair.
               type: string
-          required:
-          - created_at
-          - deleted
-          - deleted_at
-          - fingerprint
-          - id
-          - name
-          - public_key
-          - updated_at
-          - user_id
           type: object
-      required:
-      - keypair
       type: object
       x-openstack:
         max-ver: '2.1'

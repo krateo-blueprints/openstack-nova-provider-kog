@@ -17,6 +17,10 @@
 #     POST /flavors request flavor.rxtx_factor: number|string -> number
 #     POST /flavors request flavor.swap: integer|string -> integer
 #     POST /flavors request flavor.vcpus: integer|string -> integer
+# T2a per-field union JUDGEMENTS (UNION_PICK; not derived): 0
+# T2d oneOf/anyOf collapsed by branch type; keywords of the dropped branches: 0
+# T2e patternProperties (one key regex, no `properties`) -> additionalProperties; the KEY regex is lost: 0
+# T2f request-side null KEPT as `nullable: true` (NULLABLE_KEEP): 0
 # NULLABLE UPSTREAM, NARROWED, response side: 0
 # T2b one-element tuples (prefixItems + maxItems 1) rewritten to `items`: 0
 # T3 patterns dropped: 7
@@ -40,7 +44,7 @@
 #     POST /flavors response 200 flavor.rxtx_factor
 #     GET /flavors/{id} response 200 flavor.os-flavor-access:is_public
 #     GET /flavors/{id} response 200 flavor.rxtx_factor
-# ---- WHAT UPSTREAM DECLARES THAT THIS ASSET DOES NOT CARRY, and why (each is one of six reasons)
+# ---- WHAT UPSTREAM DECLARES THAT THIS ASSET DOES NOT CARRY, and why (each is one of seven reasons)
 # 1 K8S-UNION  type unions / their enums+patterns   2 K8S-RE2  non-RE2 patterns   (T2-T4 above)
 # 3 MICROVERSION  variants other than the one selected for 2.1:
 #     POST /flavors [request] picked FlavorsCreate_21; not carried: FlavorsCreate_20, FlavorsCreate_2102, FlavorsCreate_255
@@ -49,9 +53,16 @@
 # 4 STATUS-CODE  upstream contradicts itself (T5 above)
 # 5 SCOPE  upstream declares 209 operations; this asset exposes 3. Other methods on the
 #     same paths, not exposed: GET /flavors, PUT /flavors/{id}
-# 6 K8S-DIRECTION  validation keywords stripped from RESPONSE-derived schemas (kept on requests): 0
+# 7 SAFETY-EXCLUDE  declarable request fields deliberately NOT carried (billing/ownership safety, EXCLUDE_FIELDS): 0
+# 6 K8S-DIRECTION  validation keywords stripped from RESPONSE-derived schemas (kept on requests): 6
 #     a request `pattern`/bound/enum constrains what a client may send; in a CRD status it would constrain
 #     what the server may return, which neither Nova nor upstream intends (the meaning inverts).
+#     POST /flavors response 200 : required=['flavor']
+#     POST /flavors response 200 flavor: required=['OS-FLV-DISABLED:disabled', 'OS-FLV-EXT-DATA:ephemeral', 'disk', 'id', 'links', 'name', 'os-flavor-access:is_public', 'ram', 'rxtx_factor', 'swap', 'vcpus']
+#     POST /flavors response 200 flavor.links[]: required=['href', 'rel']
+#     GET /flavors/{id} response 200 : required=['flavor']
+#     GET /flavors/{id} response 200 flavor: required=['OS-FLV-DISABLED:disabled', 'OS-FLV-EXT-DATA:ephemeral', 'disk', 'id', 'links', 'name', 'os-flavor-access:is_public', 'ram', 'rxtx_factor', 'swap', 'vcpus']
+#     GET /flavors/{id} response 200 flavor.links[]: required=['href', 'rel']
 # FORMAT accounting (every `format` carried; none is claimed to be enforced):
 #   A numeric, emitted by oasgen, SHAPES the CRD: none
 #   B measured INERT end to end (uuid: no `format=` on any field derived from our document in the guard fingerprint at 0.54.1 and 0.98.0; oasgen's own scaffolding does carry format, so the guard prints it): none
@@ -223,9 +234,6 @@ components:
                     type: string
                   rel:
                     type: string
-                required:
-                - href
-                - rel
                 type: object
               type: array
             name:
@@ -249,21 +257,7 @@ components:
             vcpus:
               description: The number of virtual CPUs that will be allocated to the server.
               type: integer
-          required:
-          - OS-FLV-DISABLED:disabled
-          - OS-FLV-EXT-DATA:ephemeral
-          - disk
-          - id
-          - links
-          - name
-          - os-flavor-access:is_public
-          - ram
-          - rxtx_factor
-          - swap
-          - vcpus
           type: object
-      required:
-      - flavor
       type: object
       x-openstack:
         max-ver: '2.54'
@@ -321,9 +315,6 @@ components:
                     type: string
                   rel:
                     type: string
-                required:
-                - href
-                - rel
                 type: object
               type: array
             name:
@@ -347,21 +338,7 @@ components:
             vcpus:
               description: The number of virtual CPUs that will be allocated to the server.
               type: integer
-          required:
-          - OS-FLV-DISABLED:disabled
-          - OS-FLV-EXT-DATA:ephemeral
-          - disk
-          - id
-          - links
-          - name
-          - os-flavor-access:is_public
-          - ram
-          - rxtx_factor
-          - swap
-          - vcpus
           type: object
-      required:
-      - flavor
       type: object
       x-openstack:
         max-ver: '2.54'

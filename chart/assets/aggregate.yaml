@@ -18,6 +18,10 @@
 #     GET /os-aggregates/{id} response 200 aggregate.hosts: array|null -> array
 #     GET /os-aggregates/{id} response 200 aggregate.metadata: null|object -> object
 #     GET /os-aggregates/{id} response 200 aggregate.updated_at: null|string -> string
+# T2a per-field union JUDGEMENTS (UNION_PICK; not derived): 0
+# T2d oneOf/anyOf collapsed by branch type; keywords of the dropped branches: 0
+# T2e patternProperties (one key regex, no `properties`) -> additionalProperties; the KEY regex is lost: 0
+# T2f request-side null KEPT as `nullable: true` (NULLABLE_KEEP): 0
 # NULLABLE UPSTREAM, NARROWED, response side: 8
 #    Upstream allows `null` here and Nova does return it (e.g. an unset availability_zone, an
 #    undeleted aggregate's deleted_at). The schema now says a non-null type, so a status write of
@@ -40,7 +44,7 @@
 #     DELETE /os-aggregates/{id}: upstream's structured `responses` key says 204, its prose says '200'; recorded 200 (policy: follow upstream's prose); evidence: unconfirmed: not measured against a live Nova; prose says 200 (same line as all four aggregate operations; read as written, not a typo); upstream's 204 is the outlier
 # left as upstream wrote them -- oneOf/anyOf: 0
 # left as upstream wrote them -- untyped `{}` properties: 0
-# ---- WHAT UPSTREAM DECLARES THAT THIS ASSET DOES NOT CARRY, and why (each is one of six reasons)
+# ---- WHAT UPSTREAM DECLARES THAT THIS ASSET DOES NOT CARRY, and why (each is one of seven reasons)
 # 1 K8S-UNION  type unions / their enums+patterns   2 K8S-RE2  non-RE2 patterns   (T2-T4 above)
 # 3 MICROVERSION  variants other than the one selected for 2.1:
 #     POST /os-aggregates [request] picked Os_AggregatesCreate_21; not carried: Os_AggregatesCreate_20
@@ -49,9 +53,14 @@
 # 4 STATUS-CODE  upstream contradicts itself (T5 above)
 # 5 SCOPE  upstream declares 209 operations; this asset exposes 3. Other methods on the
 #     same paths, not exposed: GET /os-aggregates, PUT /os-aggregates/{id}
-# 6 K8S-DIRECTION  validation keywords stripped from RESPONSE-derived schemas (kept on requests): 0
+# 7 SAFETY-EXCLUDE  declarable request fields deliberately NOT carried (billing/ownership safety, EXCLUDE_FIELDS): 0
+# 6 K8S-DIRECTION  validation keywords stripped from RESPONSE-derived schemas (kept on requests): 4
 #     a request `pattern`/bound/enum constrains what a client may send; in a CRD status it would constrain
 #     what the server may return, which neither Nova nor upstream intends (the meaning inverts).
+#     POST /os-aggregates response 200 : required=['aggregate']
+#     POST /os-aggregates response 200 aggregate: required=['availability_zone', 'created_at', 'deleted', 'deleted_at', 'id', 'name', 'updated_at']
+#     GET /os-aggregates/{id} response 200 : required=['aggregate']
+#     GET /os-aggregates/{id} response 200 aggregate: required=['availability_zone', 'created_at', 'deleted', 'deleted_at', 'hosts', 'id', 'metadata', 'name', 'updated_at']
 # FORMAT accounting (every `format` carried; none is claimed to be enforced):
 #   A numeric, emitted by oasgen, SHAPES the CRD: none
 #   B measured INERT end to end (uuid: no `format=` on any field derived from our document in the guard fingerprint at 0.54.1 and 0.98.0; oasgen's own scaffolding does carry format, so the guard prints it): none
@@ -188,17 +197,7 @@ components:
                 the previous example, the offset value is `-05:00`.
               format: date-time
               type: string
-          required:
-          - availability_zone
-          - created_at
-          - deleted
-          - deleted_at
-          - id
-          - name
-          - updated_at
           type: object
-      required:
-      - aggregate
       type: object
       x-openstack:
         max-ver: '2.40'
@@ -278,19 +277,7 @@ components:
                 the previous example, the offset value is `-05:00`.
               format: date-time
               type: string
-          required:
-          - availability_zone
-          - created_at
-          - deleted
-          - deleted_at
-          - hosts
-          - id
-          - metadata
-          - name
-          - updated_at
           type: object
-      required:
-      - aggregate
       type: object
       x-openstack:
         max-ver: '2.40'

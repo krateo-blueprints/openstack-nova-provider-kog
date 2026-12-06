@@ -9,6 +9,10 @@
 #    `type`; believed, crdgen says so at v0.6.0). Consequence: upstream accepts e.g. `ram` as integer
 #    OR string; this CRD now REJECTS the string. OpenAPI 3.1 itself would have allowed the union.
 # T2 type unions collapsed to a single type: 0
+# T2a per-field union JUDGEMENTS (UNION_PICK; not derived): 0
+# T2d oneOf/anyOf collapsed by branch type; keywords of the dropped branches: 0
+# T2e patternProperties (one key regex, no `properties`) -> additionalProperties; the KEY regex is lost: 0
+# T2f request-side null KEPT as `nullable: true` (NULLABLE_KEEP): 0
 # NULLABLE UPSTREAM, NARROWED, response side: 0
 # T2b one-element tuples (prefixItems + maxItems 1) rewritten to `items`: 3
 #     POST /os-server-groups request server_group.policies
@@ -20,7 +24,7 @@
 #     POST /os-server-groups: upstream's structured `responses` key says 201, its prose says '200'; recorded 200 (policy: follow upstream's prose); evidence: unconfirmed: not measured against a live Nova; prose says 200
 # left as upstream wrote them -- oneOf/anyOf: 0
 # left as upstream wrote them -- untyped `{}` properties: 0
-# ---- WHAT UPSTREAM DECLARES THAT THIS ASSET DOES NOT CARRY, and why (each is one of six reasons)
+# ---- WHAT UPSTREAM DECLARES THAT THIS ASSET DOES NOT CARRY, and why (each is one of seven reasons)
 # 1 K8S-UNION  type unions / their enums+patterns   2 K8S-RE2  non-RE2 patterns   (T2-T4 above)
 # 3 MICROVERSION  variants other than the one selected for 2.1:
 #     POST /os-server-groups [request] picked Os_Server_GroupsCreate_20; not carried: Os_Server_GroupsCreate_215, Os_Server_GroupsCreate_264
@@ -29,12 +33,19 @@
 # 4 STATUS-CODE  upstream contradicts itself (T5 above)
 # 5 SCOPE  upstream declares 209 operations; this asset exposes 3. Other methods on the
 #     same paths, not exposed: GET /os-server-groups
-# 6 K8S-DIRECTION  validation keywords stripped from RESPONSE-derived schemas (kept on requests): 6
+# 7 SAFETY-EXCLUDE  declarable request fields deliberately NOT carried (billing/ownership safety, EXCLUDE_FIELDS): 0
+# 6 K8S-DIRECTION  validation keywords stripped from RESPONSE-derived schemas (kept on requests): 12
 #     a request `pattern`/bound/enum constrains what a client may send; in a CRD status it would constrain
 #     what the server may return, which neither Nova nor upstream intends (the meaning inverts).
+#     POST /os-server-groups response 200 : required=['server_group']
+#     POST /os-server-groups response 200 server_group: required=['id', 'members', 'metadata', 'name', 'policies']
+#     POST /os-server-groups response 200 server_group.metadata: required=[]
 #     POST /os-server-groups response 200 server_group.policies: minItems=0
 #     POST /os-server-groups response 200 server_group.policies: maxItems=1
 #     POST /os-server-groups response 200 server_group.policies[]: enum=['affinity', 'anti-affinity']
+#     GET /os-server-groups/{id} response 200 : required=['server_group']
+#     GET /os-server-groups/{id} response 200 server_group: required=['id', 'members', 'metadata', 'name', 'policies']
+#     GET /os-server-groups/{id} response 200 server_group.metadata: required=[]
 #     GET /os-server-groups/{id} response 200 server_group.policies: minItems=0
 #     GET /os-server-groups/{id} response 200 server_group.policies: maxItems=1
 #     GET /os-server-groups/{id} response 200 server_group.policies[]: enum=['affinity', 'anti-affinity']
@@ -156,7 +167,6 @@ components:
 
                 **Available until version 2.63**
               properties: {}
-              required: []
               type: object
             name:
               description: The name of the server group.
@@ -182,15 +192,7 @@ components:
               items:
                 type: string
               type: array
-          required:
-          - id
-          - members
-          - metadata
-          - name
-          - policies
           type: object
-      required:
-      - server_group
       type: object
       x-openstack:
         max-ver: '2.12'
@@ -220,7 +222,6 @@ components:
 
                 **Available until version 2.63**
               properties: {}
-              required: []
               type: object
             name:
               description: The name of the server group.
@@ -246,15 +247,7 @@ components:
               items:
                 type: string
               type: array
-          required:
-          - id
-          - members
-          - metadata
-          - name
-          - policies
           type: object
-      required:
-      - server_group
       type: object
       x-openstack:
         max-ver: '2.12'

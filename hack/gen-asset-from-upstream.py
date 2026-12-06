@@ -152,6 +152,15 @@ STATUS_CODE_EXCEPTIONS = {
         "read as written, not a typo); upstream's 204 is the outlier"),
     # server-group: what main had (create 200). Upstream: POST key 201 / prose 200. DELETE is NOT an
     # exception: key 204 and prose 204 agree.
+    # server: POST /servers. Upstream: key 201 / prose 202. The ONE entry corroborated independently
+    # of upstream: this repo measured create-response codes across all six documents (aggregate 200,
+    # flavor 200, keypair 201, quota 200, server-group 200, server 202) against oasgen's warning, which
+    # fires on exactly the one create whose declared code differs from what Nova returns -- one-to-one,
+    # five controls. Nova's POST /servers genuinely returns 202 Accepted. Generating from the structured
+    # key (201) would make that warning DISAPPEAR, which reads as progress and is a regression; the
+    # shape guard cannot see it (successCodes is shape-neutral on a create). Do not change this to 201.
+    ("post", "/servers"): ("202", "corroborated: independent of upstream (oasgen warning fires one-to-one "
+                           "on this create only, five controls; Nova returns 202 Accepted); prose says 202"),
     ("post", "/os-server-groups"): ("200", UNCONFIRMED + "; prose says 200"),
     ("post", "/os-keypairs"): ("201", UNCONFIRMED + "; prose lists 200 and 201, the document had 201"),
     ("delete", "/os-keypairs/{name}"): ("202", UNCONFIRMED + "; prose lists 202 and 204, the document had 202"),
@@ -213,7 +222,20 @@ SERVER_GROUP = dict(
              request=None, response=None),
     ],
 )
-ASSETS = {c["name"]: c for c in (FLAVOR, VOLUME_ATTACHMENT, KEYPAIR, AGGREGATE, SERVER_GROUP)}
+SERVER = dict(
+    name="server",
+    envelope="server",
+    title="OpenStack Compute (Nova) - Servers",
+    ops=[
+        dict(method="post", path="/servers", operation_id="createServer",
+             request="ServerCreateRequest", response="ServerCreateResponse"),
+        dict(method="get", path="/servers/{id}", operation_id="getServer",
+             request=None, response="ServerShowResponse"),
+        dict(method="delete", path="/servers/{id}", operation_id="deleteServer",
+             request=None, response=None),
+    ],
+)
+ASSETS = {c["name"]: c for c in (FLAVOR, VOLUME_ATTACHMENT, KEYPAIR, AGGREGATE, SERVER_GROUP, SERVER)}
 
 
 # ---------------------------------------------------------------- selection (T1)
@@ -256,6 +278,10 @@ class Report:
     def __init__(self):
         self.union, self.pattern, self.enum = [], [], []
         self.remaining_union, self.untyped = [], []
+        self.picked = []        # (where, path, pick, reason): recorded per-field union judgements
+        self.alt_lost, self.patprops, self.nullable_kept = [], [], []
+        self.excluded = []      # (where, path, reason): SAFETY-EXCLUDE
+
         self.desc_notes = []    # (where, path, missing values, microversions): boundary notes appended
         self.tuple = []         # (where, path): one-element prefixItems tuples rewritten to `items`
         self.strip = []         # (where, path, keyword, value): response-side validation removed
@@ -276,6 +302,73 @@ def _keep_enum(vals, typ):
         if ok(v) and v not in out:
             out.append(v)
     return out
+
+
+# Per-field JUDGEMENTS where a type union cannot be settled from the schema alone. Keyed by
+# (where, path) exactly as printed in the header. Each carries its reason; none is derived.
+UNION_PICK = {
+    # upstream: `type: [integer, string]`. The generic rule picks the non-string member (right for
+    # `ram`, `min_count`), which for a flavor REFERENCE would exclude every non-numeric flavor id:
+    # Nova flavor ids are strings ("1", or a UUID), and the integer spelling is only the same value
+    # written as a number.
+    ("POST /servers request", "server.flavorRef"): (
+        "string", "a flavor id is a string (UUID or '1'); integer-only would exclude non-numeric ids"),
+}
+# Request-side unions that contain `null` and where Nova DOES accept null, kept as `nullable: true`
+# (what the hand-written document had and scripts/validate.py's boot_index screen protects). The
+# general rule drops null on requests ("omit the field instead"); this list is the exception, per field.
+NULLABLE_KEEP = {
+    ("POST /servers request", "server.block_device_mapping_v2[].boot_index"):
+        "Nova accepts null for legacy-API compatibility (its own NOTE); -1 means 'never boot from it'",
+}
+STRING_ONLY = ("minLength", "maxLength", "pattern")
+IPFMT = {"ipv4", "ipv6"}
+
+
+def _branch_type(b):
+    """The single JSON type a oneOf branch stands for, or None when it cannot be told."""
+    if not isinstance(b, dict):
+        return None
+    t = b.get("type")
+    if isinstance(t, str):
+        return t
+    if t is None and (b.get("format") in IPFMT or isinstance(b.get("const"), str)):
+        return "string"   # a format-only/const branch can only be satisfied by a string
+    return None
+
+
+def collapse_alternatives(node, path, rep, where):
+    """oneOf/anyOf whose branches can each be given ONE json type (K8S-UNION, same family as
+    `type: [a, b]`). Same type everywhere -> that type, branch-specific keywords dropped. `{string, X}`
+    with one non-string X -> the X branch (upstream's string member is the same value spelled as text
+    or the empty-string 'absent' marker). Anything else is left and listed."""
+    for kw in ("oneOf", "anyOf"):
+        br = node.get(kw)
+        if not (isinstance(br, list) and len(br) >= 2):
+            continue
+        types = [_branch_type(b) for b in br]
+        if any(t is None for t in types):
+            continue
+        uniq = sorted(set(types))
+        if len(uniq) == 1:
+            pick, chosen = uniq[0], {"type": uniq[0]}
+            lost = sorted({k for b in br for k in b if k != "type"})
+        elif "string" in uniq and len(uniq) == 2 and where.endswith(" request"):
+            # REQUEST side only. On a response the string member is often a real value Nova returns
+            # (swap "" , server.image "" for a boot-from-volume server), and picking the other type
+            # would make the status schema refuse it (the server.image failure). Those are left as
+            # upstream wrote them and listed.
+            pick = [t for t in uniq if t != "string"][0]
+            chosen = copy.deepcopy(br[types.index(pick)])
+            lost = sorted({k for b in br if _branch_type(b) == "string" for k in b})
+        else:
+            continue
+        del node[kw]
+        node.update(chosen)
+        rep.union.append((where, path, [kw + " " + t for t in types], pick))
+        rep.dropped.append((where, path, kw, "K8S-UNION"))
+        rep.alt_lost.append((where, path, kw, lost))
+        return
 
 
 def normalise(node, guide, path, rep, where):
@@ -322,7 +415,12 @@ def normalise(node, guide, path, rep, where):
         else:
             gt = guide.get("type") if isinstance(guide, dict) else None
             non_string = [t for t in ts if t != "string"]
-            if isinstance(gt, str) and gt in ts:
+            if (where, path) in UNION_PICK:
+                pick = UNION_PICK[(where, path)][0]
+                if pick not in ts:
+                    raise GenError(f"{where} {path}: UNION_PICK says {pick} but the union is {ts}")
+                rep.picked.append((where, path, pick, UNION_PICK[(where, path)][1]))
+            elif isinstance(gt, str) and gt in ts:
                 pick = gt
             elif "string" in ts and len(non_string) == 1:
                 # The response is silent (upstream leaves is_public/rxtx_factor untyped `{}`) and the
@@ -332,11 +430,21 @@ def normalise(node, guide, path, rep, where):
             else:
                 raise GenError(f"{where} {path}: type union {node['type']} is not settled by the "
                                f"response schema (it says {gt!r}); refusing to guess")
+        had_null = "null" in node["type"]
         rep.union.append((where, path, list(node["type"]), pick))
         rep.dropped.append((where, path, "type", "K8S-UNION"))
         node["type"] = pick
+        if had_null and (where, path) in NULLABLE_KEEP:
+            node["nullable"] = True
+            rep.nullable_kept.append((where, path, NULLABLE_KEEP[(where, path)]))
         ts = [pick]
     typ = ts[0] if len(ts) == 1 else None
+    if typ is not None and typ != "string":
+        for kw in ("minLength", "maxLength"):
+            if kw in node:
+                rep.pattern.append((where, path, node[kw], f"{kw}: type is {typ}"))
+                rep.dropped.append((where, path, kw, "K8S-UNION"))
+                del node[kw]
     if "pattern" in node:
         if typ is not None and typ != "string":
             rep.pattern.append((where, path, node["pattern"], f"type is {typ}"))
@@ -357,6 +465,19 @@ def normalise(node, guide, path, rep, where):
             # add a CRD constraint with no content.
             rep.dropped.append((where, path, "enum", "K8S-UNION"))
             del node["enum"]
+    pp = node.get("patternProperties")
+    if (isinstance(pp, dict) and len(pp) == 1 and "properties" not in node
+            and node.get("additionalProperties") in (False, None)):
+        (rx, sub), = pp.items()
+        if node.get("additionalProperties") is False:
+            rep.dropped.append((where, path, "additionalProperties", "K8S-PATTERNPROPS"))
+        node["additionalProperties"] = sub
+        del node["patternProperties"]
+        rep.patprops.append((where, path, rx))
+        rep.dropped.append((where, path, "patternProperties", "K8S-PATTERNPROPS"))
+    if isinstance(node.get("additionalProperties"), dict):
+        normalise(node["additionalProperties"], None, path + "{}", rep, where)
+    collapse_alternatives(node, path, rep, where)
     for kw in ("oneOf", "anyOf"):
         if kw in node:
             rep.remaining_union.append((where, path, kw))
@@ -369,6 +490,102 @@ def normalise(node, guide, path, rep, where):
         normalise(node["items"], guide.get("items") if isinstance(guide, dict) else None,
                   path + "[]", rep, where)
 
+
+def merge_object_alternatives(s, name, rep, where):
+    """A TOP-LEVEL oneOf/anyOf whose branches are all inline objects with DISJOINT property names
+    (upstream's POST /servers response: `{reservation_id}` OR `{server}`) becomes one object carrying
+    every branch's properties. K8S-UNION, same family as `type: [a, b]`: a CRD cannot say "exactly one
+    of these shapes". What is lost is the exclusivity and each branch's `required` (neither property
+    is required any more, since each is required only inside its own branch); both are recorded.
+    Anything else (non-object branches, overlapping names) is left untouched and the envelope
+    check then refuses."""
+    for kw in ("oneOf", "anyOf"):
+        br = s.get(kw)
+        if not (isinstance(br, list) and len(br) >= 2 and "properties" not in s):
+            continue
+        if not all(isinstance(b, dict) and isinstance(b.get("properties"), dict)
+                   and b.get("type", "object") == "object" for b in br):
+            continue
+        names = [n for b in br for n in b["properties"]]
+        if len(names) != len(set(names)):
+            continue
+        merged = {}
+        for b in br:
+            merged.update(copy.deepcopy(b["properties"]))
+        for b in br:
+            for r in b.get("required", []):
+                rep.dropped.append((where, "", f"required:{r}", "K8S-UNION"))
+        ap = {b.get("additionalProperties") for b in br}
+        out = {k: v for k, v in s.items() if k != kw}
+        out["type"] = "object"
+        out["properties"] = merged
+        if len(ap) == 1 and None not in ap:
+            out["additionalProperties"] = ap.pop()
+        rep.union.append((where, "<root>", [f"{kw} of {len(br)} object shapes"],
+                          "one object with properties " + "+".join(sorted(merged))
+                          + " (exclusivity and per-branch `required` dropped)"))
+        rep.dropped.append((where, "", kw, "K8S-UNION"))
+        return out
+    return s
+
+
+# Request properties that ARE declarable but are NOT carried, each for a reason of billing/ownership
+# safety rather than Kubernetes (reason SAFETY-EXCLUDE; Diego 2026-12-06: not-billing-silently beats
+# adherence in this one case, per his 2026-11-17 rule that a visible hang beats a silent bill).
+# Keyed by (where, dotted path); a stale entry (path no longer exists) refuses. Three NAMED fields,
+# not a pattern: each changes WHICH response we get or how many servers exist, so the CR (which
+# manages one server, identified by server.id / server.name) would be stranded or would hide billed
+# servers. The floor pin (0.54.1) is below the oasgen that added NoIdentifierRecorded (0.69.0), so on
+# that arm there would not even be an event.
+EXCLUDE_FIELDS = {
+    ("POST /servers request", "server.return_reservation_id"):
+        "true makes Nova return {reservation_id} instead of {server}: no server.id/name in the response, "
+        "no identifier recorded, the CR is stranded while the server is built and billed. With this field "
+        "unsettable, the create response's `reservation_id` branch (merged into one object by T2) is "
+        "UNREACHABLE by construction: Nova returns it only when asked",
+    ("POST /servers request", "server.min_count"):
+        "with max_count it builds several servers; the CR manages exactly one and the rest are invisible",
+    ("POST /servers request", "server.max_count"):
+        "max_count: 3 builds three servers and returns one; the other two are invisible to Krateo and billed",
+}
+
+
+# An asset whose response has alternatives for a reason that NO request field selects may say so here
+# (asset name -> reason). Empty today: server's alternative is selected by return_reservation_id.
+ENVELOPE_WAIVERS = {}
+
+
+def exclude_fields(s, rep, where):
+    for (w_, path), why in EXCLUDE_FIELDS.items():
+        if w_ != where:
+            continue
+        parts = path.split(".")
+        node = s
+        for part in parts[:-1]:
+            node = (node.get("properties") or {}).get(part)
+            if not isinstance(node, dict):
+                break
+        if not isinstance(node, dict) or parts[-1] not in (node.get("properties") or {}):
+            raise GenError(f"{where}: EXCLUDE_FIELDS names {path}, which is not in the schema (stale entry)")
+        parent = ".".join(parts[:-1])
+        del node["properties"][parts[-1]]
+        rep.dropped.append((where, path, "<property>", "SAFETY-EXCLUDE"))
+        if parts[-1] in node.get("required", []):
+            node["required"] = [r for r in node["required"] if r != parts[-1]]
+            if not node["required"]:
+                del node["required"]
+            rep.dropped.append((where, parent, "required", "SAFETY-EXCLUDE"))
+        rep.excluded.append((where, path, why))
+        # Transforms recorded for a field we do not carry would be listed as if applied: prune them.
+        gone = lambda t: t[0] == where and (t[1] == path or t[1].startswith(path + "."))  # noqa: E731
+        rep.union = [t for t in rep.union if not gone(t)]
+        rep.pattern = [t for t in rep.pattern if not gone(t)]
+        rep.enum = [t for t in rep.enum if not gone(t)]
+        rep.remaining_union = [t for t in rep.remaining_union if not gone(t)]
+        rep.untyped = [t for t in rep.untyped if not gone(t)]
+        rep.picked = [t for t in rep.picked if not gone(t)]
+        rep.alt_lost = [t for t in rep.alt_lost if not gone(t)]
+        rep.dropped = [t for t in rep.dropped if t[3] == "SAFETY-EXCLUDE" or not gone(t)]
 
 BOUNDARY_MARK = "NOTE (this chart, not upstream):"
 BULLET_RE = re.compile(r"^\s*\*\s+`([^`]+)`\s+-", re.M)
@@ -424,6 +641,8 @@ def note_enum_boundaries(s, where, rep):
 def take_schema(spec, name, guide_name, rep, where, new_name, envelope, direction):
     schemas = spec["components"]["schemas"]
     s = copy.deepcopy(schemas[name])
+    pre_merge = copy.deepcopy(s)
+    s = merge_object_alternatives(s, name, rep, where)
     if "$ref" in str(s):
         raise GenError(f"{name} contains a nested $ref; this prototype does not inline refs "
                        "(flavor has none) -- extend before using it on another asset")
@@ -436,8 +655,10 @@ def take_schema(spec, name, guide_name, rep, where, new_name, envelope, directio
         raise GenError(f"{name}: top-level properties are {sorted(props)}; the `{envelope}` envelope "
                        "the RestDefinition identifiers rely on is absent or renamed")
     guide = copy.deepcopy(schemas[guide_name]) if guide_name else None
-    orig = copy.deepcopy(s)
+    orig = pre_merge
     normalise(s, guide, "", rep, where)
+    if direction == "request":
+        exclude_fields(s, rep, where)
     if direction == "response":
         strip_response_validation(s, "", rep, where)
     bad = audit_drops(orig, s, "", where, rep.dropped)
@@ -456,7 +677,11 @@ def take_schema(spec, name, guide_name, rep, where, new_name, envelope, directio
 # attachment could never reconcile because of our own schema.
 RESPONSE_STRIP = ("pattern", "minLength", "maxLength", "minimum", "maximum", "exclusiveMinimum",
                   "exclusiveMaximum", "multipleOf", "minItems", "maxItems", "uniqueItems", "enum",
-                  "minProperties", "maxProperties")
+                  "minProperties", "maxProperties",
+                  # `required` is the same inversion with teeth (Diego 2026-12-06): the others over-constrain a
+                  # VALUE, this one makes the API server REFUSE the status write when Nova omits a member
+                  # (e.g. the extension fields OS-EXT-IPS:type / OS-EXT-IPS-MAC:mac_addr, which vary by cloud).
+                  "required")
 
 
 def strip_response_validation(node, path, rep, where):
@@ -471,6 +696,14 @@ def strip_response_validation(node, path, rep, where):
         strip_response_validation(sub, f"{path}.{n}" if path else n, rep, where)
     if isinstance(node.get("items"), dict):
         strip_response_validation(node["items"], path + "[]", rep, where)
+    if isinstance(node.get("additionalProperties"), dict):
+        strip_response_validation(node["additionalProperties"], path + "{}", rep, where)
+    for kw in ("oneOf", "anyOf"):
+        before = len(rep.strip)
+        for i, b in enumerate(node.get(kw) or []):
+            strip_response_validation(b, f"{path}|{kw}{i}", rep, where)
+        if len(rep.strip) > before:   # something inside the branches changed: say so for the audit
+            rep.dropped.append((where, path, kw, "K8S-DIRECTION"))
 
 
 def audit_drops(orig, out, path, where, recorded):
@@ -489,7 +722,8 @@ def audit_drops(orig, out, path, where, recorded):
         elif k == "properties":
             for n, sub in v.items():
                 if n not in out[k]:
-                    bad.append((f"{path}.{n}" if path else n, "<property>"))
+                    if (where, f"{path}.{n}" if path else n, "<property>") not in rec:
+                        bad.append((f"{path}.{n}" if path else n, "<property>"))
                 else:
                     bad += audit_drops(sub, out[k][n], f"{path}.{n}" if path else n, where, recorded)
         elif k == "items" and isinstance(v, dict):
@@ -729,6 +963,18 @@ def render(spec, cfg):
     w(f"# T2 type unions collapsed to a single type: {len(rep.union)}\n")
     for where, p, old, new in rep.union:
         w(f"#     {where} {p}: {'|'.join(old)} -> {new}\n")
+    w(f"# T2a per-field union JUDGEMENTS (UNION_PICK; not derived): {len(rep.picked)}\n")
+    for wh, pa, pick, why in rep.picked:
+        w(f"#     {wh} {pa}: {pick} -- {why}\n")
+    w(f"# T2d oneOf/anyOf collapsed by branch type; keywords of the dropped branches: {len(rep.alt_lost)}\n")
+    for wh, pa, kw, lost in rep.alt_lost:
+        w(f"#     {wh} {pa}: {kw}; dropped {', '.join(lost) or '-'}\n")
+    w(f"# T2e patternProperties (one key regex, no `properties`) -> additionalProperties; the KEY regex is lost: {len(rep.patprops)}\n")
+    for wh, pa, rx in rep.patprops:
+        w(f"#     {wh} {pa}: {rx}\n")
+    w(f"# T2f request-side null KEPT as `nullable: true` (NULLABLE_KEEP): {len(rep.nullable_kept)}\n")
+    for wh, pa, why in rep.nullable_kept:
+        w(f"#     {wh} {pa}: {why}\n")
     nullable = [(wh, pa) for wh, pa, old, new in rep.union if "response" in wh and
                 any(o == "null" or o.endswith(" null") for o in old)]
     w(f"# NULLABLE UPSTREAM, NARROWED, response side: {len(nullable)}\n")
@@ -758,7 +1004,7 @@ def render(spec, cfg):
     w(f"# left as upstream wrote them -- untyped `{{}}` properties: {len(rep.untyped)}\n")
     for where, p in rep.untyped:
         w(f"#     {where} {p}\n")
-    w("# ---- WHAT UPSTREAM DECLARES THAT THIS ASSET DOES NOT CARRY, and why (each is one of six reasons)\n")
+    w("# ---- WHAT UPSTREAM DECLARES THAT THIS ASSET DOES NOT CARRY, and why (each is one of seven reasons)\n")
     w("# 1 K8S-UNION  type unions / their enums+patterns   2 K8S-RE2  non-RE2 patterns   (T2-T4 above)\n")
     w("# 3 MICROVERSION  variants other than the one selected for 2.1:\n")
     for what, side, picked, others in rep.microversion:
@@ -767,6 +1013,9 @@ def render(spec, cfg):
     sc = rep.scope
     w(f"# 5 SCOPE  upstream declares {sc['total']} operations; this asset exposes {sc['exposed']}. Other methods on the\n")
     w(f"#     same paths, not exposed: {', '.join(sc['same_path_unexposed']) or '-'}\n")
+    w(f"# 7 SAFETY-EXCLUDE  declarable request fields deliberately NOT carried (billing/ownership safety, EXCLUDE_FIELDS): {len(rep.excluded)}\n")
+    for wh, pa, why in rep.excluded:
+        w(f"#     {wh} {pa}: {why}\n")
     w(f"# 6 K8S-DIRECTION  validation keywords stripped from RESPONSE-derived schemas (kept on requests): {len(rep.strip)}\n")
     w("#     a request `pattern`/bound/enum constrains what a client may send; in a CRD status it would constrain\n")
     w("#     what the server may return, which neither Nova nor upstream intends (the meaning inverts).\n")
@@ -904,9 +1153,32 @@ property to a `ServerGroup` field, so a Kind named `ServerGroup` would
 collide with it.
 """
 
+SERVER_INFO = """
+Derived from the upstream Nova OpenAPI (gtema/openstack) by hack/gen-asset-from-upstream.py;
+see the header comment of this file for every transform applied. The rest of this
+description is carried over verbatim from the hand-written asset it replaces.
+
+Hand-crafted OpenAPI 3.0 subset of the Nova v2.1 Compute API covering
+the Server lifecycle (create / get / delete) sufficient for managing
+a compute instance through the Krateo Operator Generator (KOG).
+
+The OpenStack Nova API authenticates with Keystone-issued tokens
+delivered via the `X-Auth-Token` HTTP header, which this spec declares
+directly as an `apiKey` security scheme. oasgen-provider (>= 0.54.1)
+generates `spec.authentication.apiKey.{tokenRef,header}` from it and
+rest-dynamic-controller sets the header itself, so the controller talks
+to Nova directly - there is no proxy in the request path.
+
+The Nova request/response payload wraps all server fields in a
+top-level `server` object; the OAS reflects that envelope honestly,
+so the generated CR uses `spec.server.name`, `spec.server.flavorRef`,
+etc.
+"""
+
 INFOS = {"flavor": FLAVOR_INFO, "volume-attachment": VOLUME_ATTACHMENT_INFO, "keypair": KEYPAIR_INFO,
          "aggregate": AGGREGATE_INFO,
-         "server-group": SERVER_GROUP_INFO}
+         "server-group": SERVER_GROUP_INFO,
+         "server": SERVER_INFO}
 
 
 # ------------------------------------------------------------------- self-test
@@ -951,15 +1223,17 @@ def self_test(spec_path):
     # 2. required fields come through
     show = comp["FlavorShowResponse"]["properties"]["flavor"]
     want = sorted(schemas["FlavorShowResponse_20"]["properties"]["flavor"]["required"])
-    arm("5 show response `required` is upstream's 11 fields (hand-written had 5)",
-        len(want) == 11 and sorted(show["required"]) == want, str(show.get("required")))
+    arm("5 upstream's show response declares 11 `required` fields, and NONE reaches our response schema "
+        "(RESPONSE_STRIP carries `required`: a status write must not be refusable)",
+        len(want) == 11 and "required" not in show, str(show.get("required")))
     arm("6 create request `required` is exactly disk,name,ram,vcpus",
         sorted(comp["FlavorCreateRequest"]["properties"]["flavor"]["required"])
         == ["disk", "name", "ram", "vcpus"])
     mut = copy.deepcopy(spec)
-    mut["components"]["schemas"]["FlavorShowResponse_20"]["properties"]["flavor"]["required"].remove("swap")
-    arm("7 mutation: drop `swap` from upstream's required and the output loses it",
-        "swap" not in build(mut, FLAVOR)[0]["FlavorShowResponse"]["properties"]["flavor"]["required"])
+    _rq = mut["components"]["schemas"]["FlavorsCreate_21"]["properties"]["flavor"]["required"]
+    _rq.remove("disk")
+    arm("7 mutation: drop `disk` from upstream's REQUEST required and the output loses it (required is carried on requests)",
+        "disk" not in build(mut, FLAVOR)[0]["FlavorCreateRequest"]["properties"]["flavor"]["required"])
     # 3. envelope
     arm("8 all three bodies have exactly one top-level property: flavor",
         all(set(comp[n]["properties"]) == {"flavor"} for n in comp), str(list(comp)))
@@ -1071,6 +1345,106 @@ def self_test(spec_path):
     arm("22i control: a one-element tuple WITHOUT maxItems 1 REFUSES",
         raises(lambda: normalise({"type": "array", "items": {}, "prefixItems": [{"type": "string"}]},
                                  {}, "x", Report(), "t"), "prefixItems"))
+    def norm(node, where="t request", path="x", guide=None):
+        r = Report()
+        n = copy.deepcopy(node)
+        normalise(n, guide, path, r, where)
+        return n, r
+
+    sv = {"type": "object", "additionalProperties": {"type": "object", "properties": {
+        "v": {"type": "number", "enum": [4, 6]}}}}
+    strip_response_validation(sv, "x", Report(), "t response")
+    arm("22x response-side validation is stripped through additionalProperties too (a map's values)",
+        "enum" not in sv["additionalProperties"]["properties"]["v"], str(sv))
+    sq = {"type": "object", "additionalProperties": {"type": "object", "properties": {
+        "v": {"type": "number", "enum": [4, 6]}}}}
+    arm("22y control: without the strip the enum is there (22x can fail)",
+        "enum" in sq["additionalProperties"]["properties"]["v"])
+    n1, r1 = norm({"oneOf": [{"format": "uuid", "type": "string"}, {"maxLength": 0, "type": "string"}]})
+    arm("22j oneOf of two string branches collapses to type string, branch keywords dropped and listed (subject)",
+        n1 == {"type": "string"} and r1.alt_lost and set(r1.alt_lost[0][3]) == {"format", "maxLength"}, str(n1))
+    n2, _ = norm({"oneOf": [{"type": "array", "items": {"type": "string"}}, {"type": "string"}]})
+    arm("22k oneOf [array, string] on a REQUEST picks the array branch", n2.get("type") == "array" and "oneOf" not in n2, str(n2))
+    n3, _ = norm({"oneOf": [{"type": "array", "items": {"type": "string"}}, {"type": "string"}]}, where="t response")
+    arm("22l control: the same oneOf on a RESPONSE is left alone (22k can fail)", "oneOf" in n3, str(n3))
+    n4, _ = norm({"oneOf": [{"format": "ipv4"}, {"format": "ipv6"}]})
+    arm("22m oneOf of format-only ipv4/ipv6 branches is a string", n4 == {"type": "string"}, str(n4))
+    n5, _ = norm({"oneOf": [{"type": "integer"}, {"type": "array"}]})
+    arm("22n control: oneOf [integer, array] (no string member) is left alone", "oneOf" in n5, str(n5))
+    n6, _ = norm({"type": ["integer", "string"], "minLength": 1, "maxLength": 9})
+    arm("22o a non-string pick drops the string-only keywords it cannot carry (no `integer minLength`)",
+        n6 == {"type": "integer"}, str(n6))
+    n7, _ = norm({"type": ["integer", "string"], "minLength": 1}, path="server.flavorRef", where="POST /servers request")
+    arm("22p UNION_PICK: flavorRef is a string with its keywords kept", n7 == {"type": "string", "minLength": 1}, str(n7))
+    n8, _ = norm({"type": ["integer", "string"], "minLength": 1}, path="server.other", where="POST /servers request")
+    arm("22q control: the same union at any other path takes the generic pick (22p can fail)", n8.get("type") == "integer", str(n8))
+    n9, r9 = norm({"type": "object", "additionalProperties": False, "patternProperties": {"^a$": {"type": "string"}}})
+    arm("22r one patternProperties entry becomes additionalProperties; the key regex is recorded as lost",
+        n9 == {"type": "object", "additionalProperties": {"type": "string"}} and r9.patprops == [("t request", "x", "^a$")], str(n9))
+    n10, _ = norm({"type": "object", "patternProperties": {"^a$": {"type": "string"}, "^b$": {"type": "integer"}}})
+    arm("22s control: two patternProperties entries are left alone", "patternProperties" in n10, str(n10))
+    n11, r11 = norm({"type": ["integer", "null", "string"]}, path="server.block_device_mapping_v2[].boot_index",
+                    where="POST /servers request")
+    arm("22t NULLABLE_KEEP: boot_index keeps `nullable: true`", n11 == {"type": "integer", "nullable": True} and r11.nullable_kept, str(n11))
+    n12, _ = norm({"type": ["integer", "null", "string"]}, path="server.other", where="POST /servers request")
+    arm("22u control: the same union elsewhere does NOT get nullable (22t can fail)", "nullable" not in n12, str(n12))
+    # POST /servers MUST stay 202. The oasgen warning that corroborates it would DISAPPEAR if the
+    # structured key (201) were used, which reads as progress and is a regression; no other
+    # instrument sees it. The arm reads the BUILT paths, not the table.
+    def server_post_code(sp):
+        paths_ = build(sp, SERVER)[1]
+        return sorted(c for c in paths_["/servers"]["post"]["responses"] if str(c).startswith("2"))
+
+    arm("22v POST /servers is generated at '202' (subject), and its evidence says corroborated",
+        server_post_code(spec) == ["202"]
+        and STATUS_CODE_EXCEPTIONS[("post", "/servers")][1].startswith("corroborated"), str(server_post_code(spec)))
+    _saved = STATUS_CODE_EXCEPTIONS[("post", "/servers")]
+    STATUS_CODE_EXCEPTIONS[("post", "/servers")] = ("201", "x")
+    try:
+        mutated = server_post_code(spec)
+    finally:
+        STATUS_CODE_EXCEPTIONS[("post", "/servers")] = _saved
+    arm("22w control: changing the recorded entry to 201 IS visible to 22v's read (22v can fail)",
+        mutated == ["201"], str(mutated))
+    def server_req_props(sp):
+        comp_ = build(sp, SERVER)[0]
+        return set(comp_["ServerCreateRequest"]["properties"]["server"]["properties"])
+
+    _ex = {"return_reservation_id", "min_count", "max_count"}
+    arm("22zf SAFETY-EXCLUDE (subject): none of return_reservation_id / min_count / max_count is settable on the generated server request",
+        not (_ex & server_req_props(spec)) and len(build(spec, SERVER)[3].excluded) == 3, str(_ex & server_req_props(spec)))
+    _saved_ex = dict(EXCLUDE_FIELDS)
+    EXCLUDE_FIELDS.clear()
+    try:
+        _open = server_req_props(spec)
+    finally:
+        EXCLUDE_FIELDS.update(_saved_ex)
+    arm("22zg control: with the exclusion list EMPTIED the three fields ARE settable (22zf goes red when the exclusion stops firing)",
+        _ex <= _open, str(_ex - _open))
+    EXCLUDE_FIELDS[("POST /servers request", "server.nope")] = "stale"
+    try:
+        _stale = raises(lambda: build(spec, SERVER), "stale entry")
+    finally:
+        del EXCLUDE_FIELDS[("POST /servers request", "server.nope")]
+    arm("22zh a stale EXCLUDE_FIELDS entry REFUSES", _stale)
+    arm("22zi every EXCLUDE_FIELDS entry carries a non-empty reason", all(v.strip() for v in EXCLUDE_FIELDS.values()))
+    _unsel, _merging = [], set()
+    for _nm, _cfg in ASSETS.items():
+        _rep = build(spec, _cfg)[3]
+        if any(t[1] == "<root>" for t in _rep.union):
+            _merging.add(_nm)
+            if not _rep.excluded and _nm not in ENVELOPE_WAIVERS:
+                _unsel.append(_nm)
+    arm("22zj an asset whose RESPONSE envelope has alternatives (merged top-level oneOf) EITHER excludes the request field that "
+        "selects one OR carries a stated waiver (ENVELOPE_WAIVERS), so an unrelated alternative need not invent an exclusion",
+        _unsel == [], str(_unsel))
+    arm("22zl every ENVELOPE_WAIVERS entry has a reason and names an asset that really merges (no stale waiver)",
+        all(v.strip() and k in _merging for k, v in ENVELOPE_WAIVERS.items()), str(ENVELOPE_WAIVERS))
+    _m = {"oneOf": [{"properties": {"a": {}}}, {"properties": {"b": {}}}]}
+    _r = Report()
+    merge_object_alternatives(_m, "t", _r, "t response")
+    arm("22zk control: a merge is recorded as a root union (22zj's trigger is real)", any(t[1] == "<root>" for t in _r.union))
+
     def gaps_fx(desc, enum):
         return enum_boundary_gaps({"type": "array", "description": desc, "items": {"type": "string", "enum": enum}})
 
@@ -1103,6 +1477,37 @@ def self_test(spec_path):
     _pol["description"] = _pol["description"].split("\n\n" + BOUNDARY_MARK)[0]
     arm("22ze control: stripping the note from the REAL server-group asset makes 22zd's detector find soft-* (22zd can fail)",
         [g[2] for g in enum_boundary_gaps(_sg)] == [["soft-anti-affinity", "soft-affinity"]], str(enum_boundary_gaps(_sg))[:200])
+    def addr_item(doc_comp):
+        return doc_comp["ServerShowResponse"]["properties"]["server"]["properties"]["addresses"][
+            "additionalProperties"]["items"]
+
+    _srv = build(spec, SERVER)[0]
+    arm("22zm response-side `required` is stripped at a SURFACED status path (server.addresses values) (subject)",
+        "required" not in addr_item(_srv), str(addr_item(_srv).get("required")))
+    arm("22zn control: REQUEST-side `required` is kept (server request still requires its fields)",
+        bool(_srv["ServerCreateRequest"]["properties"]["server"].get("required")))
+    _saved_rs = globals()["RESPONSE_STRIP"]
+    globals()["RESPONSE_STRIP"] = tuple(k for k in _saved_rs if k != "required")
+    try:
+        _unstripped = addr_item(build(spec, SERVER)[0]).get("required")
+    finally:
+        globals()["RESPONSE_STRIP"] = _saved_rs
+    arm("22zo control: without `required` in RESPONSE_STRIP the same path DOES carry it (22zm can fail)",
+        bool(_unstripped), str(_unstripped))
+    def has_key(n, key):
+        if isinstance(n, dict):
+            return key in n or any(has_key(v, key) for k, v in n.items() if k != "properties") or \
+                any(has_key(v, key) for v in (n.get("properties") or {}).values())
+        if isinstance(n, list):
+            return any(has_key(v, key) for v in n)
+        return False
+
+    _any_resp_req = []
+    for _nm, _cfg in ASSETS.items():
+        for _cn, _cs in build(spec, _cfg)[0].items():
+            if "Response" in _cn and has_key(_cs, "required"):
+                _any_resp_req.append((_nm, _cn))
+    arm("22zp no generated RESPONSE component carries a `required` key anywhere", _any_resp_req == [], str(_any_resp_req))
     arm("23 the oneOf/anyOf spots left are exactly `swap` in the two responses",
         sorted((w.split(" response")[0], p) for w, p, kw in rep.remaining_union)
         == [("GET /flavors/{id}", "flavor.swap"), ("POST /flavors", "flavor.swap")], str(rep.remaining_union))
