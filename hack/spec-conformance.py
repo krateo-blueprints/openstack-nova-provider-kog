@@ -562,8 +562,17 @@ def self_test(spec_path):
         and not [f for f in fl_find if f["loc"].rsplit(".", 1)[-1] in trio], str(fl_find))
 
     def drop_ram(d):
-        for s_ in d["components"]["schemas"].values():
-            (s_.get("properties") or {}).pop("ram", None)
+        # RECURSIVE: a derived asset nests `ram` under the `flavor` envelope, a hand-written one
+        # put it at the top of FlavorSummary. A top-level-only pop leaves the arm vacuous on one.
+        def walk(n):
+            if isinstance(n, dict):
+                (n.get("properties") or {}).pop("ram", None)
+                for v in n.values():
+                    walk(v)
+            elif isinstance(n, list):
+                for v in n:
+                    walk(v)
+        walk(d["components"]["schemas"])
 
     dr = [f for f in rerun("flavor.yaml", drop_ram)
           if f["op"].startswith("GET /flavors/") and f["loc"].endswith("ram")]
