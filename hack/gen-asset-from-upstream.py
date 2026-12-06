@@ -141,6 +141,15 @@ STATUS_CODE_EXCEPTIONS = {
         "202", UNCONFIRMED + "; upstream's 204 is the outlier"),
     # keypair: what main had (create 201, delete 202). Upstream: key 201 / prose "200, 201";
     # key 204 / prose "202, 204".
+    # aggregate: what main had (create 200, delete 200). Upstream: POST key 201 / prose 200;
+    # DELETE key 204 / prose 200. The DELETE is read as written, not a typo: upstream's prose
+    # carries the identical line "Normal response codes: 200" on all four aggregate operations
+    # (list, create, show, delete), and the hand-written document already declared 200 for the
+    # delete ("OK - aggregate deleted"). Unlike every other delete here it is 200, not 202.
+    ("post", "/os-aggregates"): ("200", UNCONFIRMED + "; prose says 200"),
+    ("delete", "/os-aggregates/{id}"): (
+        "200", UNCONFIRMED + "; prose says 200 (same line as all four aggregate operations; "
+        "read as written, not a typo); upstream's 204 is the outlier"),
     ("post", "/os-keypairs"): ("201", UNCONFIRMED + "; prose lists 200 and 201, the document had 201"),
     ("delete", "/os-keypairs/{name}"): ("202", UNCONFIRMED + "; prose lists 202 and 204, the document had 202"),
 }
@@ -175,7 +184,20 @@ KEYPAIR = dict(
              request=None, response=None),
     ],
 )
-ASSETS = {c["name"]: c for c in (FLAVOR, VOLUME_ATTACHMENT, KEYPAIR)}
+AGGREGATE = dict(
+    name="aggregate",
+    envelope="aggregate",
+    title="OpenStack Compute (Nova) - Host Aggregates",
+    ops=[
+        dict(method="post", path="/os-aggregates", operation_id="createAggregate",
+             request="AggregateCreateRequest", response="AggregateCreateResponse"),
+        dict(method="get", path="/os-aggregates/{id}", operation_id="getAggregate",
+             request=None, response="AggregateShowResponse"),
+        dict(method="delete", path="/os-aggregates/{id}", operation_id="deleteAggregate",
+             request=None, response=None),
+    ],
+)
+ASSETS = {c["name"]: c for c in (FLAVOR, VOLUME_ATTACHMENT, KEYPAIR, AGGREGATE)}
 
 
 # ---------------------------------------------------------------- selection (T1)
@@ -729,7 +751,24 @@ Nova wraps the payload in a `keypair` envelope, so the CR uses
 the `keypair` property crdgen derives from the envelope.
 """
 
-INFOS = {"flavor": FLAVOR_INFO, "volume-attachment": VOLUME_ATTACHMENT_INFO, "keypair": KEYPAIR_INFO}
+AGGREGATE_INFO = """
+Derived from the upstream Nova OpenAPI (gtema/openstack) by hack/gen-asset-from-upstream.py;
+see the header comment of this file for every transform applied. The rest of this
+description is carried over verbatim from the hand-written asset it replaces.
+
+Hand-crafted OpenAPI 3.0 subset of the Nova v2.1 Compute API covering the
+host Aggregate lifecycle (create / get / delete). Aggregates group compute
+hosts (optionally into an availability zone). Adding hosts/metadata uses
+separate actions and is out of scope for this subset.
+
+Nova wraps the payload in an `aggregate` envelope, so the CR uses
+`spec.aggregate.*`. The CRD Kind is `ComputeAggregate` to avoid colliding
+with the `aggregate` property crdgen derives from the envelope. Aggregate
+operations require the admin role.
+"""
+
+INFOS = {"flavor": FLAVOR_INFO, "volume-attachment": VOLUME_ATTACHMENT_INFO, "keypair": KEYPAIR_INFO,
+         "aggregate": AGGREGATE_INFO}
 
 
 # ------------------------------------------------------------------- self-test
@@ -833,8 +872,12 @@ def self_test(spec_path):
     arm("16f every recorded exception is (code, evidence) with a 3-digit code and non-empty evidence",
         all(isinstance(v, tuple) and len(v) == 2 and re.fullmatch(r"[0-9]{3}", v[0]) and v[1].strip()
             for v in STATUS_CODE_EXCEPTIONS.values()))
-    arm("16g every recorded DELETE is 202, never upstream's structured 204 (no oasgen warning would flag it)",
-        all(v[0] == "202" for k, v in STATUS_CODE_EXCEPTIONS.items() if k[0] == "delete"))
+    arm("16g no recorded DELETE is upstream's structured 204 (no oasgen warning would flag a drift to it), "
+        "and the recorded delete codes are exactly the ones reviewed",
+        all(v[0] != "204" for k, v in STATUS_CODE_EXCEPTIONS.items() if k[0] == "delete")
+        and {k[1]: v[0] for k, v in STATUS_CODE_EXCEPTIONS.items() if k[0] == "delete"} ==
+        {"/flavors/{id}": "202", "/os-keypairs/{name}": "202", "/os-aggregates/{id}": "200",
+         "/servers/{server_id}/os-volume_attachments/{volume_id}": "202"})
     # 6. unions / patterns / enums
     flat = yaml.safe_dump(doc)
     arm("17 no list-valued `type` survives in the output",
