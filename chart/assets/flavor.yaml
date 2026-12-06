@@ -38,6 +38,18 @@
 #     POST /flavors response 200 flavor.rxtx_factor
 #     GET /flavors/{id} response 200 flavor.os-flavor-access:is_public
 #     GET /flavors/{id} response 200 flavor.rxtx_factor
+# ---- WHAT UPSTREAM DECLARES THAT THIS ASSET DOES NOT CARRY, and why (each is one of five reasons)
+# 1 K8S-UNION  type unions / their enums+patterns   2 K8S-RE2  non-RE2 patterns   (T2-T4 above)
+# 3 MICROVERSION  variants other than the one selected for 2.1:
+#     POST /flavors [request] picked FlavorsCreate_21; not carried: FlavorsCreate_20, FlavorsCreate_2102, FlavorsCreate_255
+#     POST /flavors [response] picked FlavorsCreateResponse_20; not carried: FlavorsCreateResponse_2102, FlavorsCreateResponse_255, FlavorsCreateResponse_261, FlavorsCreateResponse_275
+#     GET /flavors/{id} [response] picked FlavorShowResponse_20; not carried: FlavorShowResponse_2102, FlavorShowResponse_255, FlavorShowResponse_261, FlavorShowResponse_275
+# 4 STATUS-CODE  upstream contradicts itself (T5 above)
+# 5 SCOPE  upstream declares 209 operations; this asset exposes 3. Other methods on the
+#     same paths, not exposed: GET /flavors, PUT /flavors/{id}
+# unexplained drops: 0 (generation refuses on any; see audit_drops)
+# ---- CHANGED BY US (not drops): operationId, requestBody.required: true, per-operation `security`,
+#      security scheme named `apiKey`, `servers`, info.title/description, response codes per T5.
 openapi: 3.1.0
 info:
   title: OpenStack Compute (Nova) - Flavors (derived from upstream)
@@ -143,6 +155,9 @@ components:
       required:
       - flavor
       type: object
+      x-openstack:
+        max-ver: '2.54'
+        min-ver: '2.1'
     FlavorCreateResponse:
       additionalProperties: false
       properties:
@@ -238,6 +253,9 @@ components:
       required:
       - flavor
       type: object
+      x-openstack:
+        max-ver: '2.54'
+        min-ver: '2.0'
     FlavorShowResponse:
       additionalProperties: false
       properties:
@@ -333,6 +351,9 @@ components:
       required:
       - flavor
       type: object
+      x-openstack:
+        max-ver: '2.54'
+        min-ver: '2.0'
 security:
   - apiKey: []
 paths:
@@ -361,12 +382,18 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FlavorCreateResponse'
-          description: OK
+          description: Ok
+        '400':
+          description: Error
+        '409':
+          description: Error
       security:
       - apiKey: []
       summary: Create Flavor
       tags:
       - flavors
+      x-openstack:
+        min-ver: '2.0'
   /flavors/{id}:
     delete:
       description: |-
@@ -382,7 +409,7 @@ paths:
       operationId: deleteFlavor
       responses:
         '202':
-          description: Accepted
+          description: Ok
       security:
       - apiKey: []
       summary: Delete Flavor
@@ -402,12 +429,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FlavorShowResponse'
-          description: OK
+          description: Ok
       security:
       - apiKey: []
       summary: Show Flavor Details
       tags:
       - flavors
+      x-openstack:
+        min-ver: '2.0'
     parameters:
     - description: id parameter for /v2.1/flavors/{id} API
       in: path

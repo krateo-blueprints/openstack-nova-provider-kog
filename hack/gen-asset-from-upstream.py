@@ -44,7 +44,15 @@ WHAT IS TRANSFORMED, each counted and written into the generated file's header:
                          reproduces what main already had, UNVERIFIED against a live Nova.
                          An unrecorded conflict at any other operation REFUSES to generate;
                          the generator never prefers prose (or structure) on its own.
-  T6 x-openstack         upstream-internal extension keys are dropped.
+  T6 (removed)           `x-openstack` / `x-*` keys are now KEPT: min-ver provenance, and
+                         oasgen allowlists only x-kubernetes-* so it ignores the rest.
+  ADHERENCE (Diego, 2026-12-06: "100% adherence to upstream"): every top-level property of a body
+                         is carried (siblings of the envelope too); the only structural refusal is
+                         an absent/renamed envelope. Every non-2xx response and operation key is
+                         carried. `audit_drops` refuses to emit if upstream declares anything the
+                         asset lacks that no recorded transform accounts for. The header lists what
+                         is not carried under five reasons: K8S-UNION, K8S-RE2, MICROVERSION,
+                         STATUS-CODE, SCOPE.
   T7 renames             selected schemas get stable unsuffixed names; the security
                          scheme `ApiKeyAuth` is named `apiKey` (what the CRD builder
                          and every other asset here use).
@@ -156,8 +164,11 @@ def _types(node):
 
 class Report:
     def __init__(self):
-        self.union, self.pattern, self.enum, self.xdrop = [], [], [], 0
+        self.union, self.pattern, self.enum = [], [], []
         self.remaining_union, self.untyped = [], []
+        self.dropped = []      # (where, path, keyword, reason): every keyword we removed or rewrote
+        self.microversion = []  # (what, side, picked, [offered but not selected])
+        self.scope = None
 
 
 def _keep_enum(vals, typ):
@@ -178,9 +189,6 @@ def normalise(node, guide, path, rep, where):
     """In place. `guide` is the response-side node at the same path (or None)."""
     if not isinstance(node, dict):
         return
-    for k in [k for k in node if k.startswith("x-")]:
-        del node[k]
-        rep.xdrop += 1
     ts = [t for t in _types(node) if t != "null"]
     if isinstance(node.get("type"), list):
         if len(ts) == 1:
@@ -199,24 +207,29 @@ def normalise(node, guide, path, rep, where):
                 raise GenError(f"{where} {path}: type union {node['type']} is not settled by the "
                                f"response schema (it says {gt!r}); refusing to guess")
         rep.union.append((where, path, list(node["type"]), pick))
+        rep.dropped.append((where, path, "type", "K8S-UNION"))
         node["type"] = pick
         ts = [pick]
     typ = ts[0] if len(ts) == 1 else None
     if "pattern" in node:
         if typ is not None and typ != "string":
             rep.pattern.append((where, path, node["pattern"], f"type is {typ}"))
+            rep.dropped.append((where, path, "pattern", "K8S-UNION"))
             del node["pattern"]
         elif LOOKAROUND.search(node["pattern"]):
             rep.pattern.append((where, path, node["pattern"], "not RE2 (lookaround/backreference)"))
+            rep.dropped.append((where, path, "pattern", "K8S-RE2"))
             del node["pattern"]
     if "enum" in node and typ:
         kept = _keep_enum(node["enum"], typ)
         if kept != node["enum"]:
             rep.enum.append((where, path, len(node["enum"]), len(kept)))
+            rep.dropped.append((where, path, "enum", "K8S-UNION"))
             node["enum"] = kept
         if typ == "boolean" and set(map(repr, node["enum"])) == {"True", "False"}:
             # `enum: [false, true]` on a boolean says nothing the type does not; emitting it would
             # add a CRD constraint with no content.
+            rep.dropped.append((where, path, "enum", "K8S-UNION"))
             del node["enum"]
     for kw in ("oneOf", "anyOf"):
         if kw in node:
@@ -238,12 +251,46 @@ def take_schema(spec, name, guide_name, rep, where, new_name):
         raise GenError(f"{name} contains a nested $ref; this prototype does not inline refs "
                        "(flavor has none) -- extend before using it on another asset")
     props = s.get("properties") or {}
-    if set(props) != {ENVELOPE}:
-        raise GenError(f"{name}: top-level properties are {sorted(props)}, expected exactly "
-                       f"['{ENVELOPE}'] (the envelope the RestDefinition identifiers rely on)")
+    # Every top-level property upstream declares is carried (siblings such as scheduler_hints are
+    # NOT a reason to stop). What must hold is that the envelope the RestDefinition's Kind depends on
+    # is present under its own name; a missing or renamed one is the crdgen collision this chart's
+    # Kind naming exists to avoid.
+    if ENVELOPE not in props:
+        raise GenError(f"{name}: top-level properties are {sorted(props)}; the `{ENVELOPE}` envelope "
+                       "the RestDefinition identifiers rely on is absent or renamed")
     guide = copy.deepcopy(schemas[guide_name]) if guide_name else None
+    orig = copy.deepcopy(s)
     normalise(s, guide, "", rep, where)
+    bad = audit_drops(orig, s, "", where, rep.dropped)
+    if bad:
+        raise GenError(f"unexplained drop(s) in {name}: {bad}")
     return new_name, s
+
+
+def audit_drops(orig, out, path, where, recorded):
+    """Everything upstream declares in `orig` that `out` lacks or rewrites, and that no recorded
+    transform accounts for. An unexplained drop is a defect, never a detail."""
+    bad = []
+    rec = {(w, p, k) for w, p, k, _ in recorded}
+    if not isinstance(orig, dict):
+        return [] if orig == out else [(path, "<value>")]
+    if not isinstance(out, dict):
+        return [(path, "<node>")]
+    for k, v in orig.items():
+        if k not in out:
+            if (where, path, k) not in rec:
+                bad.append((path or "<root>", k))
+        elif k == "properties":
+            for n, sub in v.items():
+                if n not in out[k]:
+                    bad.append((f"{path}.{n}" if path else n, "<property>"))
+                else:
+                    bad += audit_drops(sub, out[k][n], f"{path}.{n}" if path else n, where, recorded)
+        elif k == "items" and isinstance(v, dict):
+            bad += audit_drops(v, out[k], path + "[]", where, recorded)
+        elif v != out[k] and (where, path, k) not in rec:
+            bad.append((path or "<root>", k))
+    return bad
 
 
 # --------------------------------------------------------------- success code (T5)
@@ -279,12 +326,15 @@ def build(spec, cfg=FLAVOR):
         what = f"{op['method'].upper()} {op['path']}"
         up_path, up_item, uop = upstream_op(spec, op["method"], op["path"])
         entry = dict(operationId=op["operation_id"])
-        if uop.get("summary"):
-            entry["summary"] = uop["summary"]
-        if uop.get("description"):
-            entry["description"] = uop["description"]
-        if uop.get("tags"):
-            entry["tags"] = list(uop["tags"])
+        # carried verbatim: every operation-level key except the ones we REPLACE (operationId,
+        # requestBody schema, 2xx response schema/code, parameters resolved below). Extension
+        # keys (x-openstack: min-ver provenance) are kept.
+        for k in ("summary", "description", "tags"):
+            if uop.get(k):
+                entry[k] = copy.deepcopy(uop[k])
+        for k in uop:
+            if k.startswith("x-"):
+                entry[k] = copy.deepcopy(uop[k])
         entry["security"] = [{"apiKey": []}]
 
         rsp_name = rsp_pick = None
@@ -299,14 +349,22 @@ def build(spec, cfg=FLAVOR):
             picks.append((what, "request", req_pick, n))
             entry["requestBody"] = {"required": True, "content": {"application/json": {
                 "schema": {"$ref": f"#/components/schemas/{n}"}}}}
+            rep.microversion.append((what, "request", req_pick,
+                                     _unselected(schemas, uop["requestBody"], req_pick)))
         if op["response"]:
             n, s = take_schema(spec, rsp_pick, None, rep, f"{what} response {code}", op["response"])
             comp[n] = s
             picks.append((what, "response", rsp_pick, n))
-            entry["responses"] = {code: {"description": "OK", "content": {"application/json": {
-                "schema": {"$ref": f"#/components/schemas/{n}"}}}}}
+            entry["responses"] = {code: {"description": ok.get("description", "OK"),
+                                         "content": {"application/json": {
+                                             "schema": {"$ref": f"#/components/schemas/{n}"}}}}}
+            rep.microversion.append((what, "response", rsp_pick, _unselected(schemas, ok, rsp_pick)))
         else:
-            entry["responses"] = {code: {"description": "Accepted" if code == "202" else "OK"}}
+            entry["responses"] = {code: {"description": ok.get("description", "OK")}}
+        # every non-2xx response upstream declares is carried as written
+        for k, v in uop["responses"].items():
+            if not str(k).startswith("2"):
+                entry["responses"][str(k)] = copy.deepcopy(v)
         item = paths.setdefault(op["path"], {})
         item[op["method"]] = entry
         # path-level parameters: resolve upstream's $ref so the asset is self-contained
@@ -317,7 +375,25 @@ def build(spec, cfg=FLAVOR):
                     p = spec["components"]["parameters"][p["$ref"].rsplit("/", 1)[1]]
                 ps.append({k: v for k, v in p.items() if k in ("name", "in", "required", "schema", "description")})
             item["parameters"] = ps
+    rep.scope = scope_summary(spec, cfg)
     return comp, paths, picks, rep, notes
+
+
+def _unselected(schemas, node, picked):
+    refs = SC.expand_oneof(SC.collect_refs(node, set()), schemas)
+    return sorted(r for r in refs if r != picked and not _is_wrapper(schemas, r))
+
+
+def scope_summary(spec, cfg):
+    total = sum(1 for it in spec["paths"].values() for m in it if m in SC.METHODS)
+    mine = {(o["method"], SC.norm_path(o["path"])) for o in cfg["ops"]}
+    others = []
+    for p, it in spec["paths"].items():
+        for m in it:
+            if m in SC.METHODS and (m, SC.norm_path(p)) not in mine and \
+                    any(SC.norm_path(p) == q for _, q in mine):
+                others.append(f"{m.upper()} {re.sub(r'^/v2[.]1(?=/)', '', p)}")
+    return dict(total=total, exposed=len(mine), same_path_unexposed=sorted(others))
 
 
 class _Dumper(yaml.SafeDumper):
@@ -370,6 +446,18 @@ def render(spec, cfg=FLAVOR):
     w(f"# left as upstream wrote them -- untyped `{{}}` properties: {len(rep.untyped)}\n")
     for where, p in rep.untyped:
         w(f"#     {where} {p}\n")
+    w("# ---- WHAT UPSTREAM DECLARES THAT THIS ASSET DOES NOT CARRY, and why (each is one of five reasons)\n")
+    w("# 1 K8S-UNION  type unions / their enums+patterns   2 K8S-RE2  non-RE2 patterns   (T2-T4 above)\n")
+    w("# 3 MICROVERSION  variants other than the one selected for 2.1:\n")
+    for what, side, picked, others in rep.microversion:
+        w(f"#     {what} [{side}] picked {picked}; not carried: {', '.join(others) or '-'}\n")
+    w("# 4 STATUS-CODE  upstream contradicts itself (T5 above)\n")
+    sc = rep.scope
+    w(f"# 5 SCOPE  upstream declares {sc['total']} operations; this asset exposes {sc['exposed']}. Other methods on the\n")
+    w(f"#     same paths, not exposed: {', '.join(sc['same_path_unexposed']) or '-'}\n")
+    w(f"# unexplained drops: 0 (generation refuses on any; see audit_drops)\n")
+    w("# ---- CHANGED BY US (not drops): operationId, requestBody.required: true, per-operation `security`,\n")
+    w("#      security scheme named `apiKey`, `servers`, info.title/description, response codes per T5.\n")
     w("openapi: 3.1.0\n")
     w("info:\n")
     w(f"  title: {cfg['title']} (derived from upstream)\n")
@@ -481,7 +569,7 @@ def self_test(spec_path):
     ops = sorted(f"{m.upper()} {p}" for p, it in doc["paths"].items() for m in it if m in SC.METHODS)
     arm("13 exactly POST /flavors, GET /flavors/{id}, DELETE /flavors/{id}",
         ops == ["DELETE /flavors/{id}", "GET /flavors/{id}", "POST /flavors"], str(ops))
-    codes = {f"{m.upper()} {p}": sorted(o["responses"]) for p, it in doc["paths"].items()
+    codes = {f"{m.upper()} {p}": sorted(c for c in o["responses"] if c.startswith("2")) for p, it in doc["paths"].items()
              for m, o in it.items() if m in SC.METHODS}
     arm("14 success codes 200 / 200 / 202 = the recorded judgement (upstream `responses` says 201 / 200 / 204)",
         codes == {"POST /flavors": ["200"], "GET /flavors/{id}": ["200"], "DELETE /flavors/{id}": ["202"]},
@@ -530,7 +618,23 @@ def self_test(spec_path):
     arm("25 every operation carries security: apiKey",
         all(o.get("security") == [{"apiKey": []}] for it in doc["paths"].values() for m, o in it.items() if m in SC.METHODS))
     arm("26 deterministic: two renders are byte-identical", render(spec) == text)
-    arm("27 no x-openstack key survives", "x-openstack" not in text)
+    arm("27 x-openstack is KEPT on schemas and operations (min-ver provenance)",
+        "x-openstack" in comp["FlavorShowResponse"]
+        and "x-openstack" in doc["paths"]["/flavors"]["post"], "")
+    # adherence rules
+    mut = copy.deepcopy(spec)
+    mut["components"]["schemas"]["FlavorShowResponse_20"]["properties"]["sibling"] = {"type": "string"}
+    c2 = build(mut, FLAVOR)[0]
+    arm("27b a SIBLING top-level property is carried (no longer a reason to stop)",
+        set(c2["FlavorShowResponse"]["properties"]) == {"flavor", "sibling"})
+    arm("27c non-2xx responses upstream declares are carried (POST: 400, 409)",
+        {"400", "409"} <= set(doc["paths"]["/flavors"]["post"]["responses"]), str(doc["paths"]["/flavors"]["post"]["responses"]))
+    ex = {"type": "object", "properties": {"a": {"type": "string", "maxLength": 3}}}
+    arm("27d audit: a silently dropped keyword is reported",
+        audit_drops(ex, {"type": "object", "properties": {"a": {"type": "string"}}}, "", "w", []) == [("a", "maxLength")])
+    arm("27e audit control: the same drop with a recorded reason is accepted",
+        audit_drops(ex, {"type": "object", "properties": {"a": {"type": "string"}}}, "", "w",
+                    [("w", "a", "maxLength", "X")]) == [])
     # 8. the conformance check, subject vs control, in the same process
     hand = SC.load_asset(os.path.join(ASSET_DIR, "flavor.yaml"))
     before = SC.compare_asset("flavor.yaml", hand, spec)[0] if "openapi" in hand and hand["openapi"].startswith("3.0") else None
