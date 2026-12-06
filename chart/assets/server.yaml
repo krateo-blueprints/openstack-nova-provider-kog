@@ -116,7 +116,7 @@
 # left as upstream wrote them -- untyped `{}` properties: 2
 #     POST /servers request server.block_device_mapping[].no_device
 #     POST /servers request server.block_device_mapping_v2[].no_device
-# ---- WHAT UPSTREAM DECLARES THAT THIS ASSET DOES NOT CARRY, and why (each is one of seven reasons)
+# ---- WHAT UPSTREAM DECLARES THAT THIS ASSET DOES NOT CARRY, and why (each is one of the numbered reasons below)
 # 1 K8S-UNION  type unions / their enums+patterns   2 K8S-RE2  non-RE2 patterns   (T2-T4 above)
 # 3 MICROVERSION  variants other than the one selected for 2.1:
 #     POST /servers [request] picked ServersCreate_21; not carried: ServersCreate_20, ServersCreate_219, ServersCreate_232, ServersCreate_233, ServersCreate_237, ServersCreate_242, ServersCreate_252, ServersCreate_257, ServersCreate_263, ServersCreate_267, ServersCreate_274, ServersCreate_290, ServersCreate_294

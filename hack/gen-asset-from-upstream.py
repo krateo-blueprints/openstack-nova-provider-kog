@@ -54,7 +54,7 @@ WHAT IS TRANSFORMED, each counted and written into the generated file's header:
                          an absent/renamed envelope. Every non-2xx response and operation key is
                          carried. `audit_drops` refuses to emit if upstream declares anything the
                          asset lacks that no recorded transform accounts for. The header lists what
-                         is not carried under six reasons: K8S-UNION, K8S-RE2, MICROVERSION,
+                         is not carried under numbered reasons (an asset lists those that apply; the count is deliberately not stated): K8S-UNION, K8S-RE2, MICROVERSION,
                          STATUS-CODE, SCOPE, K8S-DIRECTION (validation keywords stripped from
                          response-derived schemas; kept on requests).
   T7 renames             selected schemas get stable unsuffixed names; the security
@@ -147,6 +147,9 @@ STATUS_CODE_EXCEPTIONS = {
         "the 200 range, so three codes are declared")),
     ("delete", "/servers/{server_id}/os-volume_attachments/{volume_id}"): (
         ("202", "204"), _both("204", "202")),
+    # PUT (the volume swap): key 200, prose "Normal response codes: 202". Carried in the asset
+    # because upstream declares it; the RestDefinition does NOT wire it (see the SCOPE header).
+    ("put", "/servers/{server_id}/os-volume_attachments/{volume_id}"): (("200", "202"), _both("200", "202")),
     ("post", "/os-aggregates"): (("200", "201"), _both("201", "200")),
     ("delete", "/os-aggregates/{id}"): (
         ("200", "204"), _both("204", "200", "; the prose line is identical on all four aggregate operations")),
@@ -172,6 +175,8 @@ VOLUME_ATTACHMENT = dict(
              request="VolumeAttachmentCreateRequest", response="VolumeAttachmentCreateResponse"),
         dict(method="get", path="/servers/{server_id}/os-volume_attachments/{volume_id}",
              operation_id="getVolumeAttachment", request=None, response="VolumeAttachmentShowResponse"),
+        dict(method="put", path="/servers/{server_id}/os-volume_attachments/{volume_id}",
+             operation_id="updateVolumeAttachment", request="VolumeAttachmentUpdateRequest", response=None),
         dict(method="delete", path="/servers/{server_id}/os-volume_attachments/{volume_id}",
              operation_id="detachVolume", request=None, response=None),
     ],
@@ -245,6 +250,24 @@ QUOTA = dict(
              request=None, response=None),
     ],
 )
+# 8 NOT-WIRED: operations the asset CARRIES (upstream declares them, the asset records upstream)
+# but whose RestDefinition deliberately does not declare the verb. Keyed by asset name; value:
+# list of (method, path, reason). Emitted in the header only for assets that have an entry, so
+# every other asset is byte-identical. An unwired verb with no entry here is an unexplained drop.
+NOT_WIRED = {
+    "volume-attachment": [
+        ("put", "/servers/{server_id}/os-volume_attachments/{volume_id}",
+         "carried but NOT WIRED: rd-volume-attachment.yaml declares create,get,delete and no `update`. "
+         "The Observe addresses the attachment by spec.volumeAttachment.volumeId, the one field this "
+         "PUT changes, so an edit makes Observe look for an object that does not exist, Nova answers "
+         "404, the controller takes the create path and a SECOND volume is attached instead of "
+         "swapped (#391). The only safe identifier would be status.volumeAttachment.volumeId, and "
+         "that fails too: rdc reports a create whose status write failed as success and promises the "
+         "next observe will repopulate status, but an observe addressing by empty status is refused "
+         "before the URI is built, and with no findby on any kind here nothing can re-find the "
+         "object (#395). `device` is separately unappliable: no upstream PUT at 2.1 carries it"),
+    ],
+}
 ASSETS = {c["name"]: c for c in (FLAVOR, VOLUME_ATTACHMENT, KEYPAIR, AGGREGATE, SERVER_GROUP, SERVER, QUOTA)}
 
 
@@ -1021,7 +1044,7 @@ def render(spec, cfg):
     w(f"# left as upstream wrote them -- untyped `{{}}` properties: {len(rep.untyped)}\n")
     for where, p in rep.untyped:
         w(f"#     {where} {p}\n")
-    w("# ---- WHAT UPSTREAM DECLARES THAT THIS ASSET DOES NOT CARRY, and why (each is one of seven reasons)\n")
+    w(f"# ---- WHAT UPSTREAM DECLARES THAT THIS ASSET DOES NOT CARRY, and why (each is one of the numbered reasons below)\n")
     w("# 1 K8S-UNION  type unions / their enums+patterns   2 K8S-RE2  non-RE2 patterns   (T2-T4 above)\n")
     w("# 3 MICROVERSION  variants other than the one selected for 2.1:\n")
     for what, side, picked, others in rep.microversion:
@@ -1030,6 +1053,8 @@ def render(spec, cfg):
     sc = rep.scope
     w(f"# 5 SCOPE  upstream declares {sc['total']} operations; this asset exposes {sc['exposed']}. Other methods on the\n")
     w(f"#     same paths, not exposed: {', '.join(sc['same_path_unexposed']) or '-'}\n")
+    for m_, p_, why in NOT_WIRED.get(cfg["name"], []):
+        w(f"# 8 NOT-WIRED  {m_.upper()} {p_}: {why}\n")
     w(f"# 7 SAFETY-EXCLUDE  declarable request fields deliberately NOT carried (billing/ownership safety, EXCLUDE_FIELDS): {len(rep.excluded)}\n")
     for wh, pa, why in rep.excluded:
         w(f"#     {wh} {pa}: {why}\n")

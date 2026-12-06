@@ -44,7 +44,7 @@
 #     POST /flavors response 200/201 flavor.rxtx_factor
 #     GET /flavors/{id} response 200 flavor.os-flavor-access:is_public
 #     GET /flavors/{id} response 200 flavor.rxtx_factor
-# ---- WHAT UPSTREAM DECLARES THAT THIS ASSET DOES NOT CARRY, and why (each is one of seven reasons)
+# ---- WHAT UPSTREAM DECLARES THAT THIS ASSET DOES NOT CARRY, and why (each is one of the numbered reasons below)
 # 1 K8S-UNION  type unions / their enums+patterns   2 K8S-RE2  non-RE2 patterns   (T2-T4 above)
 # 3 MICROVERSION  variants other than the one selected for 2.1:
 #     POST /flavors [request] picked FlavorsCreate_21; not carried: FlavorsCreate_20, FlavorsCreate_2102, FlavorsCreate_255

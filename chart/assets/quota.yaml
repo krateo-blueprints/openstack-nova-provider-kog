@@ -51,7 +51,7 @@
 #     DELETE /os-quota-sets/{tenant_id}: upstream's structured `responses` key says 204, its prose says '202'; declared BOTH (202, 204); evidence: upstream contradicts itself: its structured `responses` key says 204, its prose says 202; both are declared so neither reading strands a CR; unconfirmed: not measured against a live Nova
 # left as upstream wrote them -- oneOf/anyOf: 0
 # left as upstream wrote them -- untyped `{}` properties: 0
-# ---- WHAT UPSTREAM DECLARES THAT THIS ASSET DOES NOT CARRY, and why (each is one of seven reasons)
+# ---- WHAT UPSTREAM DECLARES THAT THIS ASSET DOES NOT CARRY, and why (each is one of the numbered reasons below)
 # 1 K8S-UNION  type unions / their enums+patterns   2 K8S-RE2  non-RE2 patterns   (T2-T4 above)
 # 3 MICROVERSION  variants other than the one selected for 2.1:
 #     PUT /os-quota-sets/{tenant_id} [request] picked Os_Quota_SetUpdate_20; not carried: Os_Quota_SetUpdate_236, Os_Quota_SetUpdate_257
