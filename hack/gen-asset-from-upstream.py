@@ -281,6 +281,8 @@ class Report:
         self.picked = []        # (where, path, pick, reason): recorded per-field union judgements
         self.alt_lost, self.patprops, self.nullable_kept = [], [], []
         self.excluded = []      # (where, path, reason): SAFETY-EXCLUDE
+
+        self.desc_notes = []    # (where, path, missing values, microversions): boundary notes appended
         self.tuple = []         # (where, path): one-element prefixItems tuples rewritten to `items`
         self.strip = []         # (where, path, keyword, value): response-side validation removed
         self.dropped = []      # (where, path, keyword, reason): every keyword we removed or rewrote
@@ -580,6 +582,56 @@ def exclude_fields(s, rep, where):
         rep.alt_lost = [t for t in rep.alt_lost if not gone(t)]
         rep.dropped = [t for t in rep.dropped if t[3] == "SAFETY-EXCLUDE" or not gone(t)]
 
+BOUNDARY_MARK = "NOTE (this chart, not upstream):"
+BULLET_RE = re.compile(r"^\s*\*\s+`([^`]+)`\s+-", re.M)
+
+
+def enum_boundary_gaps(node, path=""):
+    """[(path, holder, missing_values, microversions)] for every node whose description lists values
+    in bullet form (`* `value` - ...`) that the enum which SURVIVES in the output does not contain.
+    The enum may sit on the node or on its `items`. A description whose bullets match NO enum member is
+    not an enum list and is ignored. Nodes already carrying the note are skipped."""
+    out = []
+    if not isinstance(node, dict):
+        return out
+    desc = node.get("description")
+    holder_enum = node.get("enum") if isinstance(node.get("enum"), list) else (
+        node["items"].get("enum") if isinstance(node.get("items"), dict)
+        and isinstance(node["items"].get("enum"), list) else None)
+    if isinstance(desc, str) and holder_enum is not None and BOUNDARY_MARK not in desc:
+        toks = BULLET_RE.findall(desc)
+        members = {m for m in holder_enum if isinstance(m, str)}
+        if toks and any(t in members for t in toks):
+            missing = [t for t in toks if t not in members]
+            if missing:
+                vers = []
+                for t in missing:
+                    seg = desc.split(f"`{t}`", 1)[1]
+                    seg = BULLET_RE.split(seg, 1)[0]
+                    m = re.search(r"microversion\s+(\d+\.\d+)", seg)
+                    vers.append(m.group(1) if m else None)
+                out.append((path, node, missing, vers))
+    for k, v in (node.get("properties") or {}).items():
+        out += enum_boundary_gaps(v, f"{path}.{k}" if path else k)
+    if isinstance(node.get("items"), dict):
+        out += enum_boundary_gaps(node["items"], path + "[]")
+    if isinstance(node.get("additionalProperties"), dict):
+        out += enum_boundary_gaps(node["additionalProperties"], path + "{}")
+    return out
+
+
+def note_enum_boundaries(s, where, rep):
+    for path, holder, missing, vers in enum_boundary_gaps(s):
+        known = sorted({v for v in vers if v})
+        need = (f"compute microversion {', '.join(known)} or later" if known
+                else "a later compute microversion")
+        vals = ", ".join(f"`{m}`" for m in missing)
+        holder["description"] = (holder["description"].rstrip("\n") + "\n\n" + BOUNDARY_MARK + " "
+                                 f"{vals} {'is' if len(missing) == 1 else 'are'} documented above but not "
+                                 f"accepted here: {'it needs' if len(missing) == 1 else 'they need'} {need}, "
+                                 "and this chart serves compute API 2.1 (it sends no microversion header).")
+        rep.desc_notes.append((where, path, missing, known))
+
 
 def take_schema(spec, name, guide_name, rep, where, new_name, envelope, direction):
     schemas = spec["components"]["schemas"]
@@ -607,6 +659,7 @@ def take_schema(spec, name, guide_name, rep, where, new_name, envelope, directio
     bad = audit_drops(orig, s, "", where, rep.dropped)
     if bad:
         raise GenError(f"unexplained drop(s) in {name}: {bad}")
+    note_enum_boundaries(s, where, rep)
     return new_name, s
 
 
@@ -967,8 +1020,12 @@ def render(spec, cfg):
         w(f"#   {cls} {label}: {', '.join(f'{f} x{len(fm[f])}' for f in got) or 'none'}\n")
     w("#   In our pipeline a request `pattern`/bound/enum reaches the CRD (admission validation); a `format` does not (documentation).\n")
     w(f"# unexplained drops: 0 (generation refuses on any; see audit_drops)\n")
+    w(f"# DESCRIPTION NOTES appended where upstream's prose documents values its surviving enum excludes: {len(rep.desc_notes)}\n")
+    for wh, pa, missing, known in rep.desc_notes:
+        w(f"#     {wh} {pa}: {', '.join(missing)} (microversion {', '.join(known) or 'unstated'})\n")
     w("# ---- CHANGED BY US (not drops): operationId, requestBody.required: true, per-operation `security`,\n")
-    w("#      security scheme named `apiKey`, `servers`, info.title/description, response codes per T5.\n")
+    w("#      security scheme named `apiKey`, `servers`, info.title/description, response codes per T5,\n")
+    w("#      and the description notes listed above (text ADDED after upstream's own, never edited).\n")
     w("openapi: 3.1.0\n")
     w("info:\n")
     w(f"  title: {cfg['title']} (derived from upstream)\n")
@@ -1365,6 +1422,39 @@ def self_test(spec_path):
     _r = Report()
     merge_object_alternatives(_m, "t", _r, "t response")
     arm("22zk control: a merge is recorded as a root union (22zj's trigger is real)", any(t[1] == "<root>" for t in _r.union))
+
+    def gaps_fx(desc, enum):
+        return enum_boundary_gaps({"type": "array", "description": desc, "items": {"type": "string", "enum": enum}})
+
+    d_bad = "values:\n\n* `a` - first.\n* `b` - second. Added in microversion 2.15.\n* `c` - third. Added in microversion 2.20.\n"
+    g1 = gaps_fx(d_bad, ["a"])
+    arm("22z enum-boundary detector (subject): bullets b, c missing from the enum are found, with their microversions",
+        len(g1) == 1 and g1[0][2] == ["b", "c"] and g1[0][3] == ["2.15", "2.20"], str(g1))
+    arm("22za control: every bullet present in the enum -> nothing found (22z can fail)",
+        gaps_fx(d_bad, ["a", "b", "c"]) == [])
+    arm("22zb control: bullets that match NO enum member are not an enum list -> nothing found",
+        gaps_fx("See:\n\n* `x` - one.\n* `y` - two.\n", ["a"]) == [])
+    nr = Report()
+    sfx = {"type": "object", "properties": {"p": {"type": "array", "description": d_bad,
+                                               "items": {"type": "string", "enum": ["a"]}}}}
+    note_enum_boundaries(sfx, "w", nr)
+    arm("22zc the note is APPENDED after upstream's text (never edited), names the values and 2.1, and is idempotent",
+        sfx["properties"]["p"]["description"].startswith(d_bad.rstrip("\n"))
+        and "`b`, `c` are documented above but not accepted here" in sfx["properties"]["p"]["description"]
+        and "serves compute API 2.1" in sfx["properties"]["p"]["description"]
+        and enum_boundary_gaps(sfx) == [] and len(nr.desc_notes) == 1, str(sfx))
+    unnoted = []
+    for _nm, _cfg in ASSETS.items():
+        _comp = build(spec, _cfg)[0]
+        for _cn, _cs in _comp.items():
+            unnoted += [(_nm, _cn, g[0], g[2]) for g in enum_boundary_gaps(_cs)]
+    arm("22zd NO generated asset documents (as a bullet) a value its surviving enum excludes without the note",
+        unnoted == [], str(unnoted))
+    _sg = copy.deepcopy(build(spec, SERVER_GROUP)[0]["ServerGroupCreateRequest"])
+    _pol = _sg["properties"]["server_group"]["properties"]["policies"]
+    _pol["description"] = _pol["description"].split("\n\n" + BOUNDARY_MARK)[0]
+    arm("22ze control: stripping the note from the REAL server-group asset makes 22zd's detector find soft-* (22zd can fail)",
+        [g[2] for g in enum_boundary_gaps(_sg)] == [["soft-anti-affinity", "soft-affinity"]], str(enum_boundary_gaps(_sg))[:200])
     arm("23 the oneOf/anyOf spots left are exactly `swap` in the two responses",
         sorted((w.split(" response")[0], p) for w, p, kw in rep.remaining_union)
         == [("GET /flavors/{id}", "flavor.swap"), ("POST /flavors", "flavor.swap")], str(rep.remaining_union))
