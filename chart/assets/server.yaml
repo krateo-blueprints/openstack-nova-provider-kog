@@ -118,12 +118,14 @@
 # 4 STATUS-CODE  upstream contradicts itself (T5 above)
 # 5 SCOPE  upstream declares 209 operations; this asset exposes 3. Other methods on the
 #     same paths, not exposed: GET /servers, PUT /servers/{id}
-# 6 K8S-DIRECTION  validation keywords stripped from RESPONSE-derived schemas (kept on requests): 13
+# 6 K8S-DIRECTION  validation keywords stripped from RESPONSE-derived schemas (kept on requests): 15
 #     a request `pattern`/bound/enum constrains what a client may send; in a CRD status it would constrain
 #     what the server may return, which neither Nova nor upstream intends (the meaning inverts).
 #     POST /servers response 202 server.OS-DCF:diskConfig: enum=['AUTO', 'MANUAL']
 #     POST /servers response 202 server.links[].rel: enum=['bookmark', 'self']
 #     GET /servers/{id} response 200 server.OS-EXT-STS:power_state: enum=[0, 1, 3, 4, 6, 7]
+#     GET /servers/{id} response 200 server.addresses{}[].OS-EXT-IPS:type: enum=['fixed', 'floating']
+#     GET /servers/{id} response 200 server.addresses{}[].version: enum=[4, 6]
 #     GET /servers/{id} response 200 server.config_drive: enum=['', 'False', 'True']
 #     GET /servers/{id} response 200 server.flavor.links[].rel: enum=['bookmark', 'self']
 #     GET /servers/{id} response 200 server.links[].rel: enum=['bookmark', 'self']
@@ -874,16 +876,10 @@ components:
                       format: mac-address
                       type: string
                     OS-EXT-IPS:type:
-                      enum:
-                      - fixed
-                      - floating
                       type: string
                     addr:
                       type: string
                     version:
-                      enum:
-                      - 4
-                      - 6
                       type: number
                   required:
                   - OS-EXT-IPS-MAC:mac_addr

@@ -577,6 +577,8 @@ def strip_response_validation(node, path, rep, where):
         strip_response_validation(sub, f"{path}.{n}" if path else n, rep, where)
     if isinstance(node.get("items"), dict):
         strip_response_validation(node["items"], path + "[]", rep, where)
+    if isinstance(node.get("additionalProperties"), dict):
+        strip_response_validation(node["additionalProperties"], path + "{}", rep, where)
 
 
 def audit_drops(orig, out, path, where, recorded):
@@ -1214,6 +1216,15 @@ def self_test(spec_path):
         normalise(n, guide, path, r, where)
         return n, r
 
+    sv = {"type": "object", "additionalProperties": {"type": "object", "properties": {
+        "v": {"type": "number", "enum": [4, 6]}}}}
+    strip_response_validation(sv, "x", Report(), "t response")
+    arm("22x response-side validation is stripped through additionalProperties too (a map's values)",
+        "enum" not in sv["additionalProperties"]["properties"]["v"], str(sv))
+    sq = {"type": "object", "additionalProperties": {"type": "object", "properties": {
+        "v": {"type": "number", "enum": [4, 6]}}}}
+    arm("22y control: without the strip the enum is there (22x can fail)",
+        "enum" in sq["additionalProperties"]["properties"]["v"])
     n1, r1 = norm({"oneOf": [{"format": "uuid", "type": "string"}, {"maxLength": 0, "type": "string"}]})
     arm("22j oneOf of two string branches collapses to type string, branch keywords dropped and listed (subject)",
         n1 == {"type": "string"} and r1.alt_lost and set(r1.alt_lost[0][3]) == {"format", "maxLength"}, str(n1))
