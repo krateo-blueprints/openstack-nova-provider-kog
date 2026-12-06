@@ -533,17 +533,42 @@ def self_test(spec_path):
         d["components"]["schemas"]["KeypairShowResponse"]["properties"]["keypair"]["properties"]["type"] = \
             {"type": "string"}
 
-    def sg_enum_fix(d):
-        d["components"]["schemas"]["ServerGroupSpec"]["properties"]["policies"]["items"]["enum"] = \
-            ["affinity", "anti-affinity"]
+    # FIXTURES, not the shipped assets. Controls 2-4 used to read the hand-written server-group and
+    # quota assets; the moment those are generated the defect they pointed at is gone and the arm
+    # fails for the wrong reason (or, worse, passes vacuously). A fixture carries the defect by
+    # construction, whatever the shipped asset looks like; every subject arm has a control arm built
+    # by the same function with one switch flipped, and asserts the two fixtures really differ.
+    def fx_doc(path, method, side, schema):
+        item = {"responses": {}}
+        body = {"content": {"application/json": {"schema": schema}}}
+        if side == "request":
+            item["requestBody"] = body
+        else:
+            item["responses"] = {"200": body}
+        return {"openapi": "3.1.0", "paths": {path: {method: item}}, "components": {"schemas": {}}}
 
-    def sg_bounds_fix(d):
-        p = d["components"]["schemas"]["ServerGroupSpec"]["properties"]["policies"]
-        p["maxItems"], p["minItems"] = 1, 1
+    def fx_server_group(defective):
+        pol = {"type": "array", "items": {"type": "string", "enum": (
+            ["affinity", "anti-affinity", "soft-affinity", "soft-anti-affinity"] if defective
+            else ["affinity", "anti-affinity"])}}
+        if not defective:
+            pol["maxItems"], pol["minItems"] = 1, 1
+        return fx_doc("/os-server-groups", "post", "request", {"type": "object", "properties": {
+            "server_group": {"type": "object", "properties": {
+                "name": {"type": "string"}, "policies": pol}}}})
 
-    def quota_fix(d):
-        d["components"]["schemas"]["QuotaEnvelope"]["properties"]["quota_set"]["properties"] = {
-            "id": {"type": "string"}}
+    def fx_quota(defective):
+        qs = {"type": "object", "additionalProperties": True} if defective else {
+            "type": "object", "properties": {"id": {"type": "string"}}}
+        return fx_doc("/os-quota-sets/{tenant_id}", "get", "response", {"type": "object", "properties": {
+            "quota_set": qs}})
+
+    def fx_findings(doc):
+        return compare_asset("fixture.yaml", doc, spec)[0]
+
+    def fx_has(found, kind, loc_suffix, variant):
+        return any(f["kind"] == kind and f["loc"].endswith(loc_suffix) and f["variant"] == variant
+                   for f in found)
 
     kp_doc = load_asset(os.path.join(ASSET_DIR, "keypair.yaml"))
     arm("13 control 1 (subject): injecting keypair `type` into the 2.1 show response IS flagged vs "
@@ -554,24 +579,26 @@ def self_test(spec_path):
         "(arm 13 can fail), and the injection really added it",
         "type" not in kp_doc["components"]["schemas"]["KeypairShowResponse"]["properties"]["keypair"]["properties"]
         and not has("keypair.yaml", "NOT_IN_UPSTREAM", "keypair.type"))
-    arm("15 control 2: server-group enum flagged vs Os_Server_GroupsCreate_20",
-        has("server-group.yaml", "ENUM_DIFF", "policies[]", "Os_Server_GroupsCreate_20"))
-    arm("16 control 2 can fail: narrow the enum and the finding disappears",
-        not any(f["kind"] == "ENUM_DIFF" and f["variant"] == "Os_Server_GroupsCreate_20"
-                for f in rerun("server-group.yaml", sg_enum_fix)))
-    arm("17 control 3: server-group policies maxItems AND minItems flagged (request side)",
-        has("server-group.yaml", "MAXITEMS_DIFF", "policies", "Os_Server_GroupsCreate_20")
-        and has("server-group.yaml", "MINITEMS_DIFF", "policies", "Os_Server_GroupsCreate_20"))
-    arm("18 control 3 can fail: declare the bounds and both findings disappear",
-        not any(f["kind"] in ("MAXITEMS_DIFF", "MINITEMS_DIFF") and f["variant"] == "Os_Server_GroupsCreate_20"
-                for f in rerun("server-group.yaml", sg_bounds_fix)))
-    arm("19 control 4: quota `id` flagged REQUIRED_OMITTED vs Os_Quota_SetShowResponse_20",
-        has("quota.yaml", "REQUIRED_OMITTED", "quota_set.id", "Os_Quota_SetShowResponse_20"))
-    arm("20 control 4 can fail: declare `id` and the finding disappears",
-        not any(f["kind"] == "REQUIRED_OMITTED" and f["loc"].endswith("quota_set.id")
-                and f["variant"] == "Os_Quota_SetShowResponse_20" for f in rerun("quota.yaml", quota_fix)))
+    sg_bad, sg_ok = fx_findings(fx_server_group(True)), fx_findings(fx_server_group(False))
+    q_bad, q_ok = fx_findings(fx_quota(True)), fx_findings(fx_quota(False))
+    arm("15 control 2 (subject): a server-group fixture offering soft-* in the enum is flagged ENUM_DIFF vs Os_Server_GroupsCreate_20",
+        fx_has(sg_bad, "ENUM_DIFF", "policies[]", "Os_Server_GroupsCreate_20"), str(sg_bad))
+    arm("16 control 2 (control): the same fixture with the enum narrowed has NO enum finding, and the fixtures differ",
+        not fx_has(sg_ok, "ENUM_DIFF", "policies[]", "Os_Server_GroupsCreate_20")
+        and fx_server_group(True) != fx_server_group(False), str(sg_ok))
+    arm("17 control 3 (subject): the fixture without bounds is flagged MAXITEMS_DIFF and MINITEMS_DIFF (request side)",
+        fx_has(sg_bad, "MAXITEMS_DIFF", "policies", "Os_Server_GroupsCreate_20")
+        and fx_has(sg_bad, "MINITEMS_DIFF", "policies", "Os_Server_GroupsCreate_20"), str(sg_bad))
+    arm("18 control 3 (control): declaring maxItems/minItems 1 removes both findings",
+        not fx_has(sg_ok, "MAXITEMS_DIFF", "policies", "Os_Server_GroupsCreate_20")
+        and not fx_has(sg_ok, "MINITEMS_DIFF", "policies", "Os_Server_GroupsCreate_20"), str(sg_ok))
+    arm("19 control 4 (subject): an open quota_set fixture is flagged REQUIRED_OMITTED `id` vs Os_Quota_SetShowResponse_20",
+        fx_has(q_bad, "REQUIRED_OMITTED", "quota_set.id", "Os_Quota_SetShowResponse_20"), str(q_bad))
+    arm("20 control 4 (control): declaring `id` removes the finding, and the fixtures differ",
+        not fx_has(q_ok, "REQUIRED_OMITTED", "quota_set.id", "Os_Quota_SetShowResponse_20")
+        and fx_quota(True) != fx_quota(False), str(q_ok))
     arm("21 control 4: tenant_id is NOT reported as required (upstream has `id`)",
-        not has("quota.yaml", "REQUIRED_OMITTED", "tenant_id"))
+        not any(f["kind"] == "REQUIRED_OMITTED" and f["loc"].endswith("tenant_id") for f in q_bad + q_ok))
 
     # 22-24. negative controls
     flav_get = [t for t in trace if t["asset"] == "flavor.yaml" and t["op"].startswith("GET /flavors/")]
