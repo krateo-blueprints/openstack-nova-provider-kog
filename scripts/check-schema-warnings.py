@@ -178,6 +178,22 @@ EXPECTED = {
         # Nova returns (it fired one-to-one on this create with 202 declared alone). It can no
         # longer fire on this create, so that corroboration is spent, not confirmed. Nothing
         # measured here is against a live Nova (#375).
+        #
+        # THE OUTSTANDING ACTION DID NOT GO AWAY WITH THE WARNING, and it is recorded here
+        # because deleting the entry deleted the only place it was written down:
+        #   * `successCodes: [202]` on the server create verb is STILL UNDECLARED, and it is
+        #     still the real fix. The generator reads a DECLARED successCodes only from a
+        #     release carrying oasgen#805, which UNIONs it with the default rather than
+        #     replacing it, so declaring 202 cannot cost 200/201.
+        #   * ORDER MATTERS, and this has not changed: move the pin to a release carrying
+        #     #805 FIRST, then declare it. Declared first, at a pin that ignores it, the
+        #     field is present in the CRD and honoured at runtime while the generator
+        #     ignores it -- which READS AS CONFIGURED and is half-working.
+        #   * THE REPO OWNER'S DECISION, 2026-11-18, still stands: do NOT move the pin for
+        #     this alone. Declare it when the pin next moves for a reason with teeth.
+        # IF YOU ARE READING THIS WHILE MOVING THE OASGEN PIN, that is your cue: declare
+        # `successCodes: [202]` on the server create verb. Tracked as an issue so this does
+        # not depend on anyone reading a comment in a retired gate entry.
     },
     "nova-server-group": {
         'parameter "id" is omitted':
