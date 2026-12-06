@@ -481,8 +481,13 @@ def build(spec, cfg):
 # schemaToMap: "other formats remain captured in the description"), so a non-numeric `format` is carried
 # in the ASSET but does not reach the CRD even where Kubernetes would enforce it (ipv4, uuid...).
 FORMAT_NUMERIC = ("int32", "int64", "float", "double")
-# MEASURED inert end to end: PR #366's control carried `format: uuid` (a Kubernetes-known format) and
-# the shape guard, whose fingerprint includes `format`, showed no change at oasgen 0.54.1 or 0.98.0.
+# MEASURED inert end to end: PR #366's control carried `format: uuid` (a Kubernetes-known format) on 4
+# of its paths; the guard's fingerprint (which includes `format`) shows `format=` on NO field derived
+# from our document (6 distinct volumeAttachment.* fields, 0 with format=), with two controls: 28
+# `format=` lines exist on oasgen's own scaffolding (status.conditions[].lastTransitionTime date-time,
+# status.observedGeneration int64), so the guard does print format, and the 12 volumeAttachment field
+# lines show the subject is visible. SCOPE OF THE NEGATIVE: fields derived from our document, at
+# oasgen 0.54.1 and 0.98.0. By contrast `pattern` DOES reach the CRD on the same asset.
 FORMAT_MEASURED_INERT = ("uuid",)
 
 
@@ -604,11 +609,13 @@ def render(spec, cfg):
             fm.setdefault(f, []).append(f"{cname}:{pth}")
     w("# FORMAT accounting (every `format` carried; none is claimed to be enforced):\n")
     for cls, label in (("A", "numeric, emitted by oasgen, SHAPES the CRD"),
-                       ("B", "measured INERT end to end (uuid: PR #366 control, guard showed no change at 0.54.1 and 0.98.0)"),
+                       ("B", "measured INERT end to end (uuid: no `format=` on any field derived from our document in the guard "
+                             "fingerprint at 0.54.1 and 0.98.0; oasgen's own scaffolding does carry format, so the guard prints it)"),
                        ("C", "carried but UNMEASURED; oasgen emits no non-numeric format per its source at main, "
                              "unmeasured at the floor, the shape guard on this asset's PR shows any that does")):
         got = sorted(f for f in fm if format_class(f) == cls)
         w(f"#   {cls} {label}: {', '.join(f'{f} x{len(fm[f])}' for f in got) or 'none'}\n")
+    w("#   In our pipeline a request `pattern`/bound/enum reaches the CRD (admission validation); a `format` does not (documentation).\n")
     w(f"# unexplained drops: 0 (generation refuses on any; see audit_drops)\n")
     w("# ---- CHANGED BY US (not drops): operationId, requestBody.required: true, per-operation `security`,\n")
     w("#      security scheme named `apiKey`, `servers`, info.title/description, response codes per T5.\n")
