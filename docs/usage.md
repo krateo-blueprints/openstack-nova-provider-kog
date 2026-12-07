@@ -94,12 +94,13 @@ $ helm install nova oci://ghcr.io/krateo-blueprints/charts/openstack-nova-operat
 
 > [!NOTE]
 > **The Marketplace index serves `0.1.13`, and this is the index it was read
-> from.** The install above pins `0.1.13` too. As at the previous readings that
-> agreement is **not** a coincidence of timing — the pin was bumped and the index
-> re-measured in the same session as the release — and the rule that produced
-> this block still holds either way: the reading below is dated evidence about
-> the index, the pin above is a pin, and bumping a number inside a measurement to
-> match a release would turn evidence into a false claim. Whoever next reads the
+> from.** The install above now pins `0.1.14`, so the agreement that held at the
+> previous readings is **broken** — not by a coincidence of timing, but because
+> `0.1.14`'s `publish-index` job failed, as the note above records. The rule that
+> produced this block is unchanged, and is why the numbers below were left alone:
+> the reading below is dated evidence about the index, the pin above is a pin, and
+> bumping a number inside a measurement to match a release would turn evidence
+> into a false claim. Whoever next reads the
 > index should replace this block, not edit its numbers. The previous reading
 > here was `0.1.12 created 2026-11-26T02:31:28Z`; it was replaced because the
 > release moved, and the pins in six documents went stale until a `validate`
