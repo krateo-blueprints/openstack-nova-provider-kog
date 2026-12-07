@@ -347,13 +347,32 @@ UNION_PICK = {
     ("POST /servers request", "server.flavorRef"): (
         "string", "a flavor id is a string (UUID or '1'); integer-only would exclude non-numeric ids"),
 }
-# Request-side unions that contain `null` and where Nova DOES accept null, kept as `nullable: true`
-# (what the hand-written document had and scripts/validate.py's boot_index screen protects). The
-# general rule drops null on requests ("omit the field instead"); this list is the exception, per field.
+# Unions that contain `null`, kept as `nullable: true` instead of narrowed. Two kinds of entry, both
+# keyed by the exact (where, path) the header prints, and the ONLY place either is decided:
+#  - REQUEST side where Nova DOES accept null (what the hand-written document had and
+#    scripts/validate.py's boot_index screen protects). The general rule drops null on requests
+#    ("omit the field instead"); an entry here is the exception, per field.
+#  - RESPONSE side where the field is SURFACED via a RestDefinition's additionalStatusFields (#381).
+#    populateStatusFields skips an ABSENT field but writes a present null, and a structural schema
+#    with a single type refuses null (the server.image failure). A CRD property is ONE property, so
+#    EVERY response block that declares the field needs an entry, not just one.
 NULLABLE_KEEP = {
     ("POST /servers request", "server.block_device_mapping_v2[].boot_index"):
         "Nova accepts null for legacy-API compatibility (its own NOTE); -1 means 'never boot from it'",
 }
+_AZ = "surfaced in status; upstream declares null (an aggregate with no AZ), a status write of null must not be refused"
+_HOSTS = "surfaced in status; upstream declares null for hosts, a status write of null must not be refused"
+_DEV = "surfaced in status; upstream declares null (Nova may not report the device), a status write of null must not be refused"
+for _w, _p, _r in (
+    ("POST /os-aggregates response 200/201", "aggregate.availability_zone", _AZ),
+    ("PUT /os-aggregates/{id} response 200", "aggregate.availability_zone", _AZ),
+    ("GET /os-aggregates/{id} response 200", "aggregate.availability_zone", _AZ),
+    ("PUT /os-aggregates/{id} response 200", "aggregate.hosts", _HOSTS),
+    ("GET /os-aggregates/{id} response 200", "aggregate.hosts", _HOSTS),
+    ("POST /servers/{server_id}/os-volume_attachments response 200/201/202", "volumeAttachment.device", _DEV),
+    ("GET /servers/{server_id}/os-volume_attachments/{volume_id} response 200", "volumeAttachment.device", _DEV),
+):
+    NULLABLE_KEEP[(_w, _p)] = _r
 STRING_ONLY = ("minLength", "maxLength", "pattern")
 IPFMT = {"ipv4", "ipv6"}
 
@@ -1012,11 +1031,12 @@ def render(spec, cfg):
     w(f"# T2e patternProperties (one key regex, no `properties`) -> additionalProperties; the KEY regex is lost: {len(rep.patprops)}\n")
     for wh, pa, rx in rep.patprops:
         w(f"#     {wh} {pa}: {rx}\n")
-    w(f"# T2f request-side null KEPT as `nullable: true` (NULLABLE_KEEP): {len(rep.nullable_kept)}\n")
+    w(f"# T2f null KEPT as `nullable: true` (NULLABLE_KEEP; request side {sum('response' not in wh for wh, _, _ in rep.nullable_kept)}, response side {sum('response' in wh for wh, _, _ in rep.nullable_kept)}): {len(rep.nullable_kept)}\n")
     for wh, pa, why in rep.nullable_kept:
         w(f"#     {wh} {pa}: {why}\n")
+    kept = {(wh, pa) for wh, pa, _ in rep.nullable_kept}
     nullable = [(wh, pa) for wh, pa, old, new in rep.union if "response" in wh and
-                any(o == "null" or o.endswith(" null") for o in old)]
+                any(o == "null" or o.endswith(" null") for o in old) and (wh, pa) not in kept]
     w(f"# NULLABLE UPSTREAM, NARROWED, response side: {len(nullable)}\n")
     if nullable:
         w("#    Upstream allows `null` here and Nova does return it (e.g. an unset availability_zone, an\n")

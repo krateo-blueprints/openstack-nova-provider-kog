@@ -76,7 +76,7 @@
 #     PUT /servers/{id} response 200 server.metadata: ^.+$
 #     GET /servers/{id} response 200 server.addresses: ^.*$
 #     GET /servers/{id} response 200 server.metadata: ^.+$
-# T2f request-side null KEPT as `nullable: true` (NULLABLE_KEEP): 1
+# T2f null KEPT as `nullable: true` (NULLABLE_KEEP; request side 1, response side 0): 1
 #     POST /servers request server.block_device_mapping_v2[].boot_index: Nova accepts null for legacy-API compatibility (its own NOTE); -1 means 'never boot from it'
 # NULLABLE UPSTREAM, NARROWED, response side: 13
 #    Upstream allows `null` here and Nova does return it (e.g. an unset availability_zone, an

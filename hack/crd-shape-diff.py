@@ -83,12 +83,12 @@ DEFAULT_RE = re.compile(r"(?:^| )default=(.*?)(?= (?:%s)=|$)" % _KW_ALT)
 # refusal message prints the exact hash and diff to record.
 ACKS = {
     ('platform', '0.98.0', '0.98.0'): {
-        "patch_sha256": "39bd3fec8b2e11a658aacf74186d914ce75696519815fbffb6f78ab3cdc08193",
-        "finding": "ComputeQuota derived from upstream's Nova spec (hack/gen-asset-from-upstream.py). +8 fields (363 -> 371 at the floor, 361 -> 369 at the platform pin): 15 lines, ALL SPEC side, NO status line, identical on both arms. 7 CHANGED: the seven spec.quota_set fields the hand-written QuotaSetSpec already declared (cores, instances, key_pairs, metadata_items, ram, server_groups, server_group_members; this is the `7 children` baseline, fully explained by that document, none REMOVED) gain minimum=-1 maximum=2147483647 from upstream's request schema (-1 is Nova's 'unlimited'). 8 ADDED: fixed_ips, floating_ips, injected_file_content_bytes, injected_file_path_bytes, injected_files, security_group_rules, security_groups (same integer bounds) and `force` (boolean). Union collapses integer|string -> integer (15), request-side patterns dropped because the pick is an integer (14). `id` is carried in the GET response (upstream marks it required there; the PUT response has neither id nor tenant_id) and does not move the fingerprint; tenant_id is still the path parameter and still absent from every response. KNOWN RISK, not decided here: `force` is declared on the REQUEST only (absent from both responses), so a CR that sets it is compared against a GET that never returns it. This ACK replaces the ComputeServer entry for the same keys (that diff is already in main's baseline).",
+        "patch_sha256": "4562f840a99bedf6e3fee16b74ab3c9a7342e6ada9d5c84dbc0da1a0e88434fd",
+        "finding": "Three surfaced status fields gain `nullable: true` (#381), via the generator's existing NULLABLE_KEEP. 3 SHAPE lines, ALL STATUS side, 0 DEFAULT lines, identical on both arms: ComputeAggregate status.aggregate.availability_zone [type=string] -> [type=string nullable=True]; ComputeAggregate status.aggregate.hosts [type=array] -> [type=array nullable=True]; ComputeVolumeAttachment status.volumeAttachment.device [type=string] -> [type=string nullable=True]. No type changed, nothing added, nothing removed. WHY: upstream types each of these as a union containing null and the generator narrows unions to a single type (Kubernetes structural schemas take one type). All three are listed in their kind's additionalStatusFields, so they are written on every populate. populateStatusFields SKIPS an absent field but a present-null is not absent -- it reaches the status write, where a single-typed schema refuses it. That is the server.image failure (Nova returns an object for an image-booted server and the empty string for a volume-backed one). The cross-check that found all three is each asset header's own `NULLABLE UPSTREAM, NARROWED, response side` list against the matching rd-*.yaml; 7 of 7 assets agree with their own declared counts. server is CLEAN: 13 narrowed entries (11 unique) against 5 surfaced, no overlap. WHAT THIS DIFF PROVES, which was previously unverified: oasgen DOES translate `nullable: true` into the generated CRD. If it did not, this fingerprint would be unchanged and smoke would have passed. Measured at both 0.98.0 and 0.54.1. KNOWN LIMITATION, not decided here: the REQUEST-side null for aggregate.availability_zone is still dropped under the generator's general rule ('omit the field instead'), so a user cannot explicitly CLEAR an aggregate's availability zone through spec. NOT VERIFIED: no CR has received a real null from a real Nova (#375), so this removes the refusal mechanism rather than demonstrating a repaired reconcile. This ACK replaces the ComputeQuota entry for the same keys; that diff is already in main's baseline.",
     },
     ('floor', '0.54.1', '0.54.1'): {
-        "patch_sha256": "39bd3fec8b2e11a658aacf74186d914ce75696519815fbffb6f78ab3cdc08193",
-        "finding": "ComputeQuota derived from upstream's Nova spec (hack/gen-asset-from-upstream.py). +8 fields (363 -> 371 at the floor, 361 -> 369 at the platform pin): 15 lines, ALL SPEC side, NO status line, identical on both arms. 7 CHANGED: the seven spec.quota_set fields the hand-written QuotaSetSpec already declared (cores, instances, key_pairs, metadata_items, ram, server_groups, server_group_members; this is the `7 children` baseline, fully explained by that document, none REMOVED) gain minimum=-1 maximum=2147483647 from upstream's request schema (-1 is Nova's 'unlimited'). 8 ADDED: fixed_ips, floating_ips, injected_file_content_bytes, injected_file_path_bytes, injected_files, security_group_rules, security_groups (same integer bounds) and `force` (boolean). Union collapses integer|string -> integer (15), request-side patterns dropped because the pick is an integer (14). `id` is carried in the GET response (upstream marks it required there; the PUT response has neither id nor tenant_id) and does not move the fingerprint; tenant_id is still the path parameter and still absent from every response. KNOWN RISK, not decided here: `force` is declared on the REQUEST only (absent from both responses), so a CR that sets it is compared against a GET that never returns it. This ACK replaces the ComputeServer entry for the same keys (that diff is already in main's baseline).",
+        "patch_sha256": "4562f840a99bedf6e3fee16b74ab3c9a7342e6ada9d5c84dbc0da1a0e88434fd",
+        "finding": "Three surfaced status fields gain `nullable: true` (#381), via the generator's existing NULLABLE_KEEP. 3 SHAPE lines, ALL STATUS side, 0 DEFAULT lines, identical on both arms: ComputeAggregate status.aggregate.availability_zone [type=string] -> [type=string nullable=True]; ComputeAggregate status.aggregate.hosts [type=array] -> [type=array nullable=True]; ComputeVolumeAttachment status.volumeAttachment.device [type=string] -> [type=string nullable=True]. No type changed, nothing added, nothing removed. WHY: upstream types each of these as a union containing null and the generator narrows unions to a single type (Kubernetes structural schemas take one type). All three are listed in their kind's additionalStatusFields, so they are written on every populate. populateStatusFields SKIPS an absent field but a present-null is not absent -- it reaches the status write, where a single-typed schema refuses it. That is the server.image failure (Nova returns an object for an image-booted server and the empty string for a volume-backed one). The cross-check that found all three is each asset header's own `NULLABLE UPSTREAM, NARROWED, response side` list against the matching rd-*.yaml; 7 of 7 assets agree with their own declared counts. server is CLEAN: 13 narrowed entries (11 unique) against 5 surfaced, no overlap. WHAT THIS DIFF PROVES, which was previously unverified: oasgen DOES translate `nullable: true` into the generated CRD. If it did not, this fingerprint would be unchanged and smoke would have passed. Measured at both 0.98.0 and 0.54.1. KNOWN LIMITATION, not decided here: the REQUEST-side null for aggregate.availability_zone is still dropped under the generator's general rule ('omit the field instead'), so a user cannot explicitly CLEAR an aggregate's availability zone through spec. NOT VERIFIED: no CR has received a real null from a real Nova (#375), so this removes the refusal mechanism rather than demonstrating a repaired reconcile. This ACK replaces the ComputeQuota entry for the same keys; that diff is already in main's baseline.",
     },
 }
 
@@ -226,11 +226,18 @@ def compare(base_text, head_text, arm, base_ver, head_ver, acks=None, out=print)
     ack = acks.get((arm, base_ver, head_ver))
     if ack is not None:
         if ack.get("patch_sha256") != h:
+            # THE FULL HASH, NOT A PREFIX. This message's whole purpose is to tell
+            # a reader what to re-record, and a 16-char prefix is not a recordable
+            # value -- it sent one session to dig through CI logs for a string the
+            # refusal had already computed and then withheld. Truncation is fine in
+            # the success path below, where nobody copies it.
             out(f"  REFUSED: an ACK exists for ({arm}, {base_ver} -> {head_ver}) but "
                 f"it is STALE: recorded against diff sha256 "
-                f"{str(ack.get('patch_sha256'))[:16]}... and this diff hashes to "
-                f"{h[:16]}.... The diff changed since it was reviewed; re-read it "
-                f"and re-record. The check does not fall back to a stale ack.")
+                f"{str(ack.get('patch_sha256'))[:16]}... and this diff hashes to:")
+            out(f"    {h}")
+            out(f"  The diff changed since it was reviewed; re-read the SHAPE lines "
+                f"above, then set patch_sha256 to the value on the line above this "
+                f"one. The check does not fall back to a stale ack.")
             return 1
         if dflt and not str(ack.get("default_class", "")).strip():
             out(f"  REFUSED: the ACK matches this diff, but the diff contains a "
@@ -463,6 +470,21 @@ def self_test():
     good = {"patch_sha256": sha256(canon), "finding": "intended", "default_class": "reviewed"}
     want("matching ack passes", run(withdef, {k: good}), 0)
     want("stale ack refused", run(withdef, {k: dict(good, patch_sha256="0" * 64)}), 1)
+
+    # AND IT MUST PRINT A RECORDABLE HASH. The arm above checks only the exit
+    # code, so it passed for as long as the message truncated the hash to 16
+    # chars -- a refusal that says "re-record" while withholding 48 of the 64
+    # characters needed to do it. That cost a session a dig through CI logs for
+    # a value the check had already computed. Asserting the exit code proves it
+    # refused; asserting the output proves the refusal is ACTIONABLE.
+    lines = []
+    compare(base, withdef, "floor", "1.0.0", "1.1.0",
+            acks={k: dict(good, patch_sha256="0" * 64)}, out=lines.append)
+    full = [w for l in lines for w in l.split()
+            if len(w.strip(".,")) == 64 and all(c in "0123456789abcdef" for c in w.strip(".,"))]
+    if sha256(canon) not in full:
+        problems.append("stale-ack refusal must print the full 64-char diff sha256 "
+                        "so it can be recorded; got %r" % (full,))
     want("default without default_class refused", run(withdef, {k: {"patch_sha256": sha256(canon), "finding": "intended"}}), 1)
     want("blank default_class refused", run(withdef, {k: dict(good, default_class="  ")}), 1)
     want("empty finding refused", run(withdef, {k: dict(good, finding="")}), 1)
