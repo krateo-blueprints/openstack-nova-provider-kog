@@ -16,15 +16,10 @@
 # T2a per-field union JUDGEMENTS (UNION_PICK; not derived): 0
 # T2d oneOf/anyOf collapsed by branch type; keywords of the dropped branches: 0
 # T2e patternProperties (one key regex, no `properties`) -> additionalProperties; the KEY regex is lost: 0
-# T2f request-side null KEPT as `nullable: true` (NULLABLE_KEEP): 0
-# NULLABLE UPSTREAM, NARROWED, response side: 2
-#    Upstream allows `null` here and Nova does return it (e.g. an unset availability_zone, an
-#    undeleted aggregate's deleted_at). The schema now says a non-null type, so a status write of
-#    `null` would be REFUSED (the server.image failure). None of these may be added to a
-#    RestDefinition's additionalStatusFields without handling the null first; one that is ALREADY
-#    listed there carries this risk today (check the rd-*.yaml for this asset).
-#     POST /servers/{server_id}/os-volume_attachments response 200/201/202 volumeAttachment.device
-#     GET /servers/{server_id}/os-volume_attachments/{volume_id} response 200 volumeAttachment.device
+# T2f null KEPT as `nullable: true` (NULLABLE_KEEP; request side 0, response side 2): 2
+#     POST /servers/{server_id}/os-volume_attachments response 200/201/202 volumeAttachment.device: surfaced in status; upstream declares null (Nova may not report the device), a status write of null must not be refused
+#     GET /servers/{server_id}/os-volume_attachments/{volume_id} response 200 volumeAttachment.device: surfaced in status; upstream declares null (Nova may not report the device), a status write of null must not be refused
+# NULLABLE UPSTREAM, NARROWED, response side: 0
 # T2b one-element tuples (prefixItems + maxItems 1) rewritten to `items`: 0
 # T3 patterns dropped: 0
 # T4 enums narrowed: 0
@@ -151,6 +146,7 @@ components:
           properties:
             device:
               description: Name of the device such as, `/dev/vdb`.
+              nullable: true
               type: string
             id:
               description: The UUID of the attached volume.
@@ -180,6 +176,7 @@ components:
           properties:
             device:
               description: Name of the device in the attachment object, such as, `/dev/vdb`.
+              nullable: true
               type: string
             id:
               description: The UUID of the attached volume.

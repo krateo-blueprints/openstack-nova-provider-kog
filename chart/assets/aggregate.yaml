@@ -29,24 +29,24 @@
 # T2a per-field union JUDGEMENTS (UNION_PICK; not derived): 0
 # T2d oneOf/anyOf collapsed by branch type; keywords of the dropped branches: 0
 # T2e patternProperties (one key regex, no `properties`) -> additionalProperties; the KEY regex is lost: 0
-# T2f request-side null KEPT as `nullable: true` (NULLABLE_KEEP): 0
-# NULLABLE UPSTREAM, NARROWED, response side: 13
+# T2f null KEPT as `nullable: true` (NULLABLE_KEEP; request side 0, response side 5): 5
+#     POST /os-aggregates response 200/201 aggregate.availability_zone: surfaced in status; upstream declares null (an aggregate with no AZ), a status write of null must not be refused
+#     PUT /os-aggregates/{id} response 200 aggregate.availability_zone: surfaced in status; upstream declares null (an aggregate with no AZ), a status write of null must not be refused
+#     PUT /os-aggregates/{id} response 200 aggregate.hosts: surfaced in status; upstream declares null for hosts, a status write of null must not be refused
+#     GET /os-aggregates/{id} response 200 aggregate.availability_zone: surfaced in status; upstream declares null (an aggregate with no AZ), a status write of null must not be refused
+#     GET /os-aggregates/{id} response 200 aggregate.hosts: surfaced in status; upstream declares null for hosts, a status write of null must not be refused
+# NULLABLE UPSTREAM, NARROWED, response side: 8
 #    Upstream allows `null` here and Nova does return it (e.g. an unset availability_zone, an
 #    undeleted aggregate's deleted_at). The schema now says a non-null type, so a status write of
 #    `null` would be REFUSED (the server.image failure). None of these may be added to a
 #    RestDefinition's additionalStatusFields without handling the null first; one that is ALREADY
 #    listed there carries this risk today (check the rd-*.yaml for this asset).
-#     POST /os-aggregates response 200/201 aggregate.availability_zone
 #     POST /os-aggregates response 200/201 aggregate.deleted_at
 #     POST /os-aggregates response 200/201 aggregate.updated_at
-#     PUT /os-aggregates/{id} response 200 aggregate.availability_zone
 #     PUT /os-aggregates/{id} response 200 aggregate.deleted_at
-#     PUT /os-aggregates/{id} response 200 aggregate.hosts
 #     PUT /os-aggregates/{id} response 200 aggregate.metadata
 #     PUT /os-aggregates/{id} response 200 aggregate.updated_at
-#     GET /os-aggregates/{id} response 200 aggregate.availability_zone
 #     GET /os-aggregates/{id} response 200 aggregate.deleted_at
-#     GET /os-aggregates/{id} response 200 aggregate.hosts
 #     GET /os-aggregates/{id} response 200 aggregate.metadata
 #     GET /os-aggregates/{id} response 200 aggregate.updated_at
 # T2b one-element tuples (prefixItems + maxItems 1) rewritten to `items`: 0
@@ -159,6 +159,7 @@ components:
           properties:
             availability_zone:
               description: The availability zone of the host aggregate.
+              nullable: true
               type: string
             created_at:
               description: |-
@@ -229,6 +230,7 @@ components:
           properties:
             availability_zone:
               description: The availability zone of the host aggregate.
+              nullable: true
               type: string
             created_at:
               description: |-
@@ -268,6 +270,7 @@ components:
               description: An array of host information.
               items:
                 type: string
+              nullable: true
               type: array
             id:
               description: The ID of the host aggregate.
@@ -350,6 +353,7 @@ components:
           properties:
             availability_zone:
               description: The availability zone of the host aggregate.
+              nullable: true
               type: string
             created_at:
               description: |-
@@ -389,6 +393,7 @@ components:
               description: An array of host information.
               items:
                 type: string
+              nullable: true
               type: array
             id:
               description: The ID of the host aggregate.
