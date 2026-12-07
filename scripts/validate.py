@@ -5143,7 +5143,7 @@ def verify_no_544_refused_path_forms(errors):
 
 
 def verify_release_dry_run_gates_every_mutation(errors):
-    """Every mutating step in release.yaml must reference DRY_RUN.
+    """Every mutating step in release.yaml must carry a DRY_RUN gate comparing against "true".
 
     WHY THIS EXISTS, and it is not hypothetical. This repository's previous
     release workflow -- release-tag.yaml, retired when the org standard's shared
@@ -5157,8 +5157,17 @@ def verify_release_dry_run_gates_every_mutation(errors):
     because the newest tag stopped matching the documented version.
 
     "Dry run" is a property of EVERY mutating step, not of the one you had in
-    mind when you added the flag. So this asserts the property rather than
+    mind when you added the flag. So this checks every such step, rather than
     trusting the next author to remember it.
+
+    WHAT IS ENFORCED, precisely: each step that contains a VERBS verb, or that
+    invokes a script containing one, must contain in its non-comment text one of
+    the enumerated GATE_FORMS -- a `[`/`[[` test of DRY_RUN against exactly
+    "true", the only truthy value the DRY_RUN expression (workflow_dispatch AND
+    inputs.dry_run) can produce. It is a reference-match against a short
+    list, NOT an evaluation: it does not prove the gate guards the mutation, or
+    that the mutation sits inside the branch. Wrong-valued gates ("never",
+    "TRUE", "true-ish") are rejected (#409).
 
     WHAT COUNTS AS MUTATING is a deliberately short, explicit list rather than a
     clever heuristic: a pattern that tries to infer mutation would quietly stop
@@ -5177,10 +5186,10 @@ def verify_release_dry_run_gates_every_mutation(errors):
       * a mutation spelled any way but the two verbs in VERBS. A step using
         `softprops/action-gh-release`, or `gh api -X POST .../releases`, PASSES.
       * the MEANING of the gate. A step counts as gated if its executable text
-        contains the PREFIX `if [ "${DRY_RUN}"`. Changing the comparison to
-        `= "never"` leaves the prefix and kills the gate, and PASSES; so does a
-        second, bare `gh release upload` placed after the gated block in the
-        same step.
+        contains one of GATE_FORMS anywhere. Since #409 the comparison VALUE is
+        enforced ("never"/"TRUE"/"true-ish" now fail), but the form is still
+        only looked for, not located: it does not prove the mutation sits
+        inside the branch it opens.
       * prerelease.yaml, which also publishes. THIS SCREEN DOES NOT READ IT; it
         is not unscreened. hack/validate-prerelease-channel.py runs on every PR
         (validate.yaml, pull_request) and asserts the channel's publish gate with
@@ -5330,6 +5339,27 @@ def verify_release_dry_run_gates_every_mutation(errors):
     mutating_scripts = sorted(rel for rel, txt in script_text.items()
                               if any(v in txt for v in VERBS))
 
+    # THE ACCEPTED GATE FORMS, enumerated, each ending in the comparison value.
+    # DRY_RUN is `${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}`,
+    # whose only truthy value is the string `true` -- so the gate must compare
+    # against exactly "true". A prefix match accepted `= "never"`, `= "TRUE"` and
+    # `= "true-ish"` (#409), none of which can fire, so a dispatched dry run
+    # would have mutated for real while this screen reported success.
+    # This is a reference-match on a short list, not an evaluation of shell: a
+    # new accepted spelling must be added HERE, on purpose.
+    GATE_FORMS = tuple(
+        'if {o} "{v}" {op} "true" {c}'.format(o=o, v=v, op=op, c=c)
+        for o, c, ops in (("[", "]", ("=",)), ("[[", "]]", ("=", "==")))
+        for v in ("${DRY_RUN}", "$DRY_RUN")
+        for op in ops)
+    for _ok in ('if [ "${DRY_RUN}" = "true" ]; then', 'if [ "$DRY_RUN" = "true" ]',
+                'if [[ "${DRY_RUN}" == "true" ]]', 'if [[ "$DRY_RUN" = "true" ]]'):
+        assert any(f in _ok for f in GATE_FORMS), _ok
+    for _bad in ('if [ "${DRY_RUN}" = "never" ]', 'if [ "${DRY_RUN}" = "TRUE" ]',
+                 'if [ "${DRY_RUN}" = "true-ish" ]', 'if [ "${DRY_RUN}" = "false" ]',
+                 'if [ "${DRY_RUN}" ]', 'echo "$DRY_RUN"'):
+        assert not any(f in _bad for f in GATE_FORMS), _bad
+
     jobs = (doc.get("jobs") or {})
     ungated = []
     for job_name, job in jobs.items():
@@ -5350,9 +5380,7 @@ def verify_release_dry_run_gates_every_mutation(errors):
                               if not ln.lstrip().startswith("#"))
             # And require a CONDITIONAL on it, not a mention: `echo $DRY_RUN`
             # would satisfy a substring test while gating nothing.
-            gated = any(pat in code for pat in
-                        ('if [ "${DRY_RUN}"', 'if [ "$DRY_RUN"',
-                         'if [[ "${DRY_RUN}"', 'if [[ "$DRY_RUN"'))
+            gated = any(form in code for form in GATE_FORMS)
             if not gated:
                 ungated.append(f"{job_name} / {step.get('name') or '(unnamed)'}")
     if ungated:
