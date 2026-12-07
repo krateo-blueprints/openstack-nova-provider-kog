@@ -226,11 +226,18 @@ def compare(base_text, head_text, arm, base_ver, head_ver, acks=None, out=print)
     ack = acks.get((arm, base_ver, head_ver))
     if ack is not None:
         if ack.get("patch_sha256") != h:
+            # THE FULL HASH, NOT A PREFIX. This message's whole purpose is to tell
+            # a reader what to re-record, and a 16-char prefix is not a recordable
+            # value -- it sent one session to dig through CI logs for a string the
+            # refusal had already computed and then withheld. Truncation is fine in
+            # the success path below, where nobody copies it.
             out(f"  REFUSED: an ACK exists for ({arm}, {base_ver} -> {head_ver}) but "
                 f"it is STALE: recorded against diff sha256 "
-                f"{str(ack.get('patch_sha256'))[:16]}... and this diff hashes to "
-                f"{h[:16]}.... The diff changed since it was reviewed; re-read it "
-                f"and re-record. The check does not fall back to a stale ack.")
+                f"{str(ack.get('patch_sha256'))[:16]}... and this diff hashes to:")
+            out(f"    {h}")
+            out(f"  The diff changed since it was reviewed; re-read the SHAPE lines "
+                f"above, then set patch_sha256 to the value on the line above this "
+                f"one. The check does not fall back to a stale ack.")
             return 1
         if dflt and not str(ack.get("default_class", "")).strip():
             out(f"  REFUSED: the ACK matches this diff, but the diff contains a "
@@ -463,6 +470,21 @@ def self_test():
     good = {"patch_sha256": sha256(canon), "finding": "intended", "default_class": "reviewed"}
     want("matching ack passes", run(withdef, {k: good}), 0)
     want("stale ack refused", run(withdef, {k: dict(good, patch_sha256="0" * 64)}), 1)
+
+    # AND IT MUST PRINT A RECORDABLE HASH. The arm above checks only the exit
+    # code, so it passed for as long as the message truncated the hash to 16
+    # chars -- a refusal that says "re-record" while withholding 48 of the 64
+    # characters needed to do it. That cost a session a dig through CI logs for
+    # a value the check had already computed. Asserting the exit code proves it
+    # refused; asserting the output proves the refusal is ACTIONABLE.
+    lines = []
+    compare(base, withdef, "floor", "1.0.0", "1.1.0",
+            acks={k: dict(good, patch_sha256="0" * 64)}, out=lines.append)
+    full = [w for l in lines for w in l.split()
+            if len(w.strip(".,")) == 64 and all(c in "0123456789abcdef" for c in w.strip(".,"))]
+    if sha256(canon) not in full:
+        problems.append("stale-ack refusal must print the full 64-char diff sha256 "
+                        "so it can be recorded; got %r" % (full,))
     want("default without default_class refused", run(withdef, {k: {"patch_sha256": sha256(canon), "finding": "intended"}}), 1)
     want("blank default_class refused", run(withdef, {k: dict(good, default_class="  ")}), 1)
     want("empty finding refused", run(withdef, {k: dict(good, finding="")}), 1)
