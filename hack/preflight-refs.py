@@ -10,9 +10,12 @@ Deliberately regex-driven, not YAML-parsed: most of these files are Helm templat
 are not valid YAML, and the references live in printf blocks and doc comments as often as in
 values. Matching text finds them all.
 
-Exit 1 if any reference is unresolvable.
+Exit 1 if any reference is unresolvable. References that cannot be resolved statically
+(runtime variables, build placeholders, repo roots with no chart name) are COUNTED and
+reported by reason, not silently dropped, so "nothing exists", "everything was excluded"
+and "discovery is broken" read differently. Excluding them never changes the exit code.
 """
-import base64, json, os, re, sys, urllib.error, urllib.request
+import base64, collections, json, os, re, sys, urllib.error, urllib.request
 
 TIMEOUT = 25
 
@@ -168,10 +171,21 @@ def split_image(lines, idx):
     return host, path, tag
 
 
+# Exclusion reasons, in report order.
+SKIP_PATTERN = "matches the SKIP pattern (template, placeholder or elided reference)"
+RUNTIME_VERSION = "version is a runtime variable or placeholder"
+ROOT_NO_NAME = "repo root with no pairable chart name"
+
+
 def scan(root):
     charts, images = set(), set()
+    excluded = {"chart": collections.Counter(), "image": collections.Counter()}
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if d not in (".git", "node_modules", "charts")]
+        # `.claude` holds agent git worktrees -- each a FULL copy of this tree, so a local
+        # run counted every reference once per worktree (measured: 9 copies -> 315 for 35).
+        # It is gitignored, so CI never saw it and the old "(0)" output could not show it.
+        dirnames[:] = [d for d in dirnames
+                       if d not in (".git", "node_modules", "charts", ".claude")]
         for fn in filenames:
             if not fn.endswith((".yaml", ".yml", ".tpl", ".json")):
                 continue
@@ -185,6 +199,7 @@ def scan(root):
                 for m in OCI.finditer(line):
                     host, path = m.group(1), m.group(2).rstrip('"\'/,')
                     if SKIP.search(m.group(0)):
+                        excluded["chart"][SKIP_PATTERN] += 1
                         continue
                     ver = pair_version(lines, i)
                     # `oci://host/org/charts` is a repo root, not a chart. Append the
@@ -194,15 +209,21 @@ def scan(root):
                         if nm:
                             path = path + "/" + nm
                         else:
+                            excluded["chart"][ROOT_NO_NAME] += 1
                             continue  # repo root with no resolvable chart name — not a ref
                     if ver:
                         charts.add((host, path, ver, rel, i + 1))
+                    else:
+                        excluded["chart"][RUNTIME_VERSION] += 1
                 sp = split_image(lines, i)
                 if sp:
                     images.add((sp[0], sp[1], sp[2], rel, i + 1))
                 for m in IMG.finditer(line):
                     host, path, tag = m.group(1), m.group(2), m.group(3)
-                    if SKIP.search(m.group(0)) or host.endswith((".krateo.dev", ".svc")):
+                    if SKIP.search(m.group(0)):
+                        excluded["image"][SKIP_PATTERN] += 1
+                        continue
+                    if host.endswith((".krateo.dev", ".svc")):
                         continue
                     # A web link, not an image. `https://wiki.xen.org/wiki/Bus:Device.Function`
                     # in an OpenAPI description matches host/path:tag exactly, and these repos
@@ -215,15 +236,21 @@ def scan(root):
                     if "/" not in path and host.count(".") < 1:
                         continue
                     images.add((host, path, tag, rel, i + 1))
-    return charts, images
+    return charts, images, excluded
 
 
 def main():
     root = sys.argv[1] if len(sys.argv) > 1 else "."
-    charts, images = scan(root)
+    charts, images, excluded = scan(root)
     bad = []
 
-    print("chart references (%d)" % len(charts))
+    def header(kind, resolved):
+        ex = excluded[kind]
+        print("%s references (%d checked, %d excluded)" % (kind, len(resolved), sum(ex.values())))
+        for reason, n in sorted(ex.items(), key=lambda kv: (-kv[1], kv[0])):
+            print("  %-4d %s" % (n, reason))
+
+    header("chart", charts)
     for host, path, ver, rel, ln in sorted(charts):
         code = registry_get(host, path, ver)
         ok = code == 200
@@ -232,7 +259,7 @@ def main():
             bad.append(("chart", "%s/%s:%s" % (host, path, ver), rel, ln, code))
 
     print()
-    print("image references (%d)" % len(images))
+    header("image", images)
     for host, path, tag, rel, ln in sorted(images):
         code = registry_get(host, path, tag)
         ok = code == 200
@@ -249,7 +276,11 @@ def main():
         print("A reference that does not resolve here fails at provisioning time instead,")
         print("as an ImagePullBackOff or a composition that reports Ready=True and deploys nothing.")
         return 1
-    print("all references resolve")
+    checked = len(charts) + len(images)
+    if checked == 0:
+        print("nothing in this repository is statically resolvable; 0 checked")
+    else:
+        print("all %d checked references resolve" % checked)
     return 0
 
 
