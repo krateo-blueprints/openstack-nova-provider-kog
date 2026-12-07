@@ -52,6 +52,13 @@ request path. See [docs/architecture.md](docs/architecture.md).
 
 **Minimum provider version:** `oasgen-provider >= 0.54.1`
 
+**Measured ceiling:** the newest release exercised against this chart is `1.5.2`
+(measured 2026-11-30; the per-version readings and their CI run ids are in
+[configuration](./docs/configuration.md#why-the-floor-is-0541)). `1.6.0` and
+later are **NOT MEASURED** here, and the newest published release is `1.10.0` —
+five releases above the ceiling. Every version row in that document is either
+MEASURED or UNKNOWN: **a gap is not a pass.**
+
 ## Install
 
 KOG's `oasgen-provider` must already be in the cluster:
