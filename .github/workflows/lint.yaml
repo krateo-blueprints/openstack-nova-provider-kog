@@ -245,6 +245,36 @@ jobs:
       - name: Every RestDefinition must agree with the OAS it names
         run: python3 hack/check-restdefinition-shape.py
 
+      # WIRED HERE, NOT DEFERRED. The repo screen that refuses a script no
+      # PR-time workflow names caught this guard on its own PR, and it was right
+      # to: an uncovered script's absence from CI is indistinguishable from it
+      # passing, and this guard exists to stop a Nova-generated private key being
+      # written into a CR status and thence to etcd. An exemption would have been
+      # the wrong answer -- nothing prevents it running here, and lint has helm.
+      #
+      # IT RENDERS ITS OWN CHART rather than reading the /tmp/rendered.yaml the
+      # kubeconform step below writes. Sharing that file would make this gate
+      # depend on step ORDER, and the first draft of this block sat above the
+      # step that creates it. The void arm would have caught that loudly (a
+      # missing file exits 2, not 0) but a gate should not need its own alarm to
+      # survive a reorder.
+      #
+      # BOTH STEPS, because they prove different things. The first is the real
+      # check against the chart this repo ships. The second proves the check can
+      # still FAIL -- it is the control suite, whose void arm asserts that input
+      # with no RestDefinitions exits 2 rather than 0, because a vacuous pass
+      # would certify "no secret is surfaced" about a file never read, and whose
+      # sibling arm asserts keypair.public_key is still ALLOWED, so the matcher
+      # cannot degrade to a prefix test and start rejecting legitimate fields.
+      - name: No kind may surface a never-surface field
+        run: |
+          set -euo pipefail
+          helm template nova ./chart --set nova.url=https://nova.invalid/v2.1/p > /tmp/ns-rendered.yaml
+          python3 -I hack/check-never-surface.py /tmp/ns-rendered.yaml
+
+      - name: The never-surface guard must still be able to fail
+        run: bash hack/test-never-surface.sh
+
       - name: kubeconform the rendered manifests (built-in kinds)
         run: |
           set -euo pipefail
