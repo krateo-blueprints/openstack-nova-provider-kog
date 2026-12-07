@@ -51,6 +51,11 @@ import yaml
 
 # field path -> why it must never reach status. Add entries here.
 NEVER_SURFACE = {
+    "server.adminPass": (
+        "Nova generates and returns an admin password in the server CREATE "
+        "response whenever adminPass was not supplied in the request; the same "
+        "etcd exposure as keypair.private_key, on the most-used kind in this chart"
+    ),
     "keypair.private_key": (
         "Nova returns the generated private key once, in the create response "
         "when no public_key was supplied; status is stored in etcd and readable "

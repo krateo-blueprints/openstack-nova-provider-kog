@@ -36,6 +36,7 @@ expect() { # want label cmd...
 expect 0 "negative: real rendered chart" python3 -I "$chk" "$tmp/rendered.yaml"
 expect 1 "positive: injected keypair.private_key" python3 -I "$chk" "$fx/exposed.yaml"
 grep -q 'keypair.private_key' "$tmp/out" || { echo "FAIL positive: output does not name the field"; fail=1; }
+expect 1 "positive: server.adminPass (registry entry 2)" python3 -I "$chk" "$fx/exposed-server-adminpass.yaml"
 expect 1 "positive: ANCESTOR entry (bare keypair)" python3 -I "$chk" "$fx/ancestor.yaml"
 expect 0 "negative: SIBLING entry (keypair.public_key)" python3 -I "$chk" "$fx/sibling-allowed.yaml"
 expect 1 "positive, reason reworded" python3 -I "$chk" --registry "$fx/registry-renamed-reason.yaml" "$fx/exposed.yaml"
