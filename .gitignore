@@ -42,3 +42,11 @@ sa-*.json
 # in a public repo one `git add -A` publishes it. Ignore the directory here, where
 # the rule is shared.
 .claude/
+
+# Merge-conflict and in-place-edit leftovers. `Chart.orig` -- a byte-identical copy
+# of chart/Chart.yaml -- was committed to this PUBLIC repo in e2c78ae and nothing
+# referenced it: the only apparent reference was `"$tmp/Chart.orig"` inside a test's
+# temp dir, a coincidental filename match. `sed -i.bak` and `patch` produce these.
+*.orig
+*.rej
+*.bak
