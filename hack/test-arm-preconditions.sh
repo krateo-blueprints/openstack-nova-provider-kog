@@ -24,6 +24,7 @@ expect() { # want label cmd...
 }
 expect 0 "real repo state (DISABLED, precondition violated)" python3 "$chk"
 grep -q 'create-unresolved-answerable-arm' "$tmp/out" || { echo "FAIL real state: output does not name the arm"; fail=1; }
+# shellcheck disable=SC2329  # invoked indirectly through expect
 f() { python3 "$chk" --registry "$fx/$1" --root "$fx/root"; }
 expect 1 "DISABLED entry, precondition returned" f disabled-returned.yaml
 expect 1 "LIVE entry, precondition violated" f live-violated.yaml
