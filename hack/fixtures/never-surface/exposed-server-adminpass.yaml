@@ -1,0 +1,23 @@
+# SYNTHETIC rendered RestDefinition. One positive fixture PER REGISTRY ENTRY, and
+# that is the rule this file exists to establish rather than a second example of
+# the first one.
+#
+# WHY EVERY ENTRY NEEDS ITS OWN: the matcher is generic, so the mechanism is
+# already proven by the keypair fixture. What is NOT proven for a new entry is
+# that the entry's own path STRING is right. A typo -- "server.adminPas",
+# "server.admin_pass", a stray space -- would never match anything, the whole
+# suite would stay green, and the registry would read as protecting a field it
+# silently ignores. That is a false count on the remedy, which ships.
+#
+# Correct verdict: EXPOSED, exit 1.
+apiVersion: ogen.krateo.io/v1alpha1
+kind: RestDefinition
+metadata:
+  name: synthetic-server
+spec:
+  resource:
+    kind: Server
+    additionalStatusFields:
+      - server.status
+      - server.addresses
+      - server.adminPass
