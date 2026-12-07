@@ -34,3 +34,11 @@ key.json
 sa-*.json
 *credentials*.json
 *.pem
+
+# Claude Code local state. `.git/info/exclude` already covers `.claude/worktrees/`
+# on one machine, but that file is LOCAL and uncommitted -- it protects whoever
+# wrote it and nobody else, and is invisible to anyone reading this file. The
+# `.bak` that `settings.local.json` leaves behind is local PERMISSION config, so
+# in a public repo one `git add -A` publishes it. Ignore the directory here, where
+# the rule is shared.
+.claude/
