@@ -1,0 +1,17 @@
+# Control: an ANCESTOR of a registered path must be refused.
+# A bare `keypair` entry surfaces the whole object, private_key included, so it is
+# exactly as dangerous as naming the leaf -- and far easier to add by accident while
+# "simplifying" an allowlist. Correct verdict: EXPOSED, exit 1.
+# SYNTHETIC rendered RestDefinition: the defect injected into a fixture, never
+# into the real template. keypair is a field path from the public
+# OpenStack API, not a secret.
+apiVersion: ogen.krateo.io/v1alpha1
+kind: RestDefinition
+metadata:
+  name: synthetic-keypair
+spec:
+  resource:
+    kind: Keypair
+    additionalStatusFields:
+      - keypair.fingerprint
+      - keypair

@@ -1,0 +1,17 @@
+# Control for the other direction: a SIBLING of a registered path must be ALLOWED.
+# keypair.public_key is not secret and shares a parent with private_key. If this
+# fixture ever exits non-zero the matcher has become prefix-on-string rather than
+# path-segment-aware, and would reject legitimate fields. Correct verdict: clean, exit 0.
+# SYNTHETIC rendered RestDefinition: the defect injected into a fixture, never
+# into the real template. keypair.public_key is a field path from the public
+# OpenStack API, not a secret.
+apiVersion: ogen.krateo.io/v1alpha1
+kind: RestDefinition
+metadata:
+  name: synthetic-keypair
+spec:
+  resource:
+    kind: Keypair
+    additionalStatusFields:
+      - keypair.fingerprint
+      - keypair.public_key
