@@ -181,7 +181,11 @@ def scan(root):
     charts, images = set(), set()
     excluded = {"chart": collections.Counter(), "image": collections.Counter()}
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if d not in (".git", "node_modules", "charts")]
+        # `.claude` holds agent git worktrees -- each a FULL copy of this tree, so a local
+        # run counted every reference once per worktree (measured: 9 copies -> 315 for 35).
+        # It is gitignored, so CI never saw it and the old "(0)" output could not show it.
+        dirnames[:] = [d for d in dirnames
+                       if d not in (".git", "node_modules", "charts", ".claude")]
         for fn in filenames:
             if not fn.endswith((".yaml", ".yml", ".tpl", ".json")):
                 continue
