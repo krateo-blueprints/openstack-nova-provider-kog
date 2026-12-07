@@ -1,0 +1,5 @@
+# Parses fine, contains no RestDefinition: the VOID control.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: not-a-restdefinition

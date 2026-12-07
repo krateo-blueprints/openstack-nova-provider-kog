@@ -1,0 +1,13 @@
+# SYNTHETIC rendered RestDefinition: the defect injected into a fixture, never
+# into the real template. keypair.private_key is a field path from the public
+# OpenStack API, not a secret.
+apiVersion: ogen.krateo.io/v1alpha1
+kind: RestDefinition
+metadata:
+  name: synthetic-keypair
+spec:
+  resource:
+    kind: Keypair
+    additionalStatusFields:
+      - keypair.fingerprint
+      - keypair.private_key
