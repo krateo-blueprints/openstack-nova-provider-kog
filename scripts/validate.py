@@ -3357,31 +3357,32 @@ def verify_no_request_field_above_microversion_baseline(errors):
     positive on a future response-only schema with an unusual name; the answer
     is to name it `*Summary`/`*Response` or to use `exempt` with a reason.
 
-    WHAT IS STILL NOT COVERED, and HOW BIG THAT IS (counted 2026-11-29).
+    WHAT IS STILL NOT COVERED, and HOW BIG THAT IS (re-counted 2026-12-08).
     Only fields that CARRY an `x-nova-microversion` annotation are seen; the
     screen checks the annotation's direction, not the field's truth, so an
     unannotated request field above 2.1 passes. The protection therefore rests
-    on an authoring convention with ONE instance in the repository:
+    on an authoring convention that has NO instance in the repository:
 
-        x-nova-microversion across all of chart/assets/:   1
-        where:   keypair.yaml line 87, value "2.2",
-                 on a RESPONSE field (the schema above it is KeypairSummary)
-        in chart/assets/server.yaml, the file most in need of the guard:   0
+        x-nova-microversion across all of chart/assets/:   0
+
+    The one instance counted on 2026-11-29 (keypair.yaml, `type`, value "2.2",
+    on the RESPONSE schema KeypairSummary) is gone: `keypair.type` was removed
+    in 0.1.14 because it is gated at microversion 2.2 and this chart targets
+    2.1.
 
     So today the screen has ZERO subjects in its target class (a request field
-    annotated above 2.1). It is a reminder to whoever annotates, not cover for
-    whoever does not. Fixing the classification removed a structural blind spot
-    (Network, SecurityGroup and BlockDeviceMappingV2 were invisible as schemas);
-    it did not remove this dependency. A passing run on a PR that adds a request
-    field says nothing about that field's microversion unless the author wrote
-    the annotation.
+    annotated above 2.1) AND ZERO in the response class. It is a reminder to
+    whoever annotates, not cover for whoever does not. Fixing the
+    classification removed a structural blind spot (Network, SecurityGroup and
+    BlockDeviceMappingV2 were invisible as schemas); it did not remove this
+    dependency. A passing run on a PR that adds a request field says nothing
+    about that field's microversion unless the author wrote the annotation.
 
-    THE RESPONSE SIDE HAS ONE REAL INSTANCE AND IT CLASSIFIES CORRECTLY: the
-    repo's only annotation sits under `KeypairSummary`, and `*Summary` is one of
-    the three response suffixes, so the inverted rule reads it as a response --
-    which is right, `type` is a field Nova returns only from 2.2. The rule is
-    therefore checked against the one case the repository actually contains, and
-    not only against planted fixtures.
+    THE RESPONSE CLASS IS EMPTY, so the response classification is checked
+    only against planted fixtures (CONTROL 1 below), not against a case the
+    repository contains. When it was last populated, `*Summary` was read as a
+    response, which is right for a field Nova returns only from a later
+    microversion.
 
     A FIELD THAT NEEDS NO ANNOTATION, with its source. A server network's `port`
     is in Nova's 2.1 base create schema, so adding it to `Network` correctly
@@ -3407,7 +3408,12 @@ def verify_no_request_field_above_microversion_baseline(errors):
 
     # A trailing `# comment` is allowed after the value: the previous pattern
     # ended at `\\s*$` and so did not see an annotated line carrying one.
-    ann = re.compile(r'^(\s*)x-nova-microversion:\s*"?([0-9]+)\.([0-9]+)"?\s*(?:#.*)?$')
+    # The value may be double-quoted, single-quoted or bare, and the closing
+    # quote must be the SAME character as the opening one (`\2`), so `'2.32"`
+    # is not read as a version. The repo's assets use single quotes (44 of 44
+    # at 2026-12-08); the previous pattern accepted only double quotes and so
+    # did not see `x-nova-microversion: '2.32'` at all (#412).
+    ann = re.compile(r'^(\s*)x-nova-microversion:\s*(["\']?)([0-9]+)\.([0-9]+)\2\s*(?:#.*)?$')
     schema_key = re.compile(r'^    ([A-Za-z0-9_]+):\s*$')
     prop_key = re.compile(r'^(\s+)([A-Za-z0-9_]+):\s*$')
     RESPONSE_SUFFIXES = ("Summary", "Envelope", "Response")
@@ -3452,7 +3458,7 @@ def verify_no_request_field_above_microversion_baseline(errors):
             a = ann.match(line)
             if not a:
                 continue
-            ver = (int(a.group(2)), int(a.group(3)))
+            ver = (int(a.group(3)), int(a.group(4)))
             prop = prop_stack[-1][1] if prop_stack else "<unknown>"
             out.append((i, cur_schema, prop, ver, direction_of(cur_schema)))
         return out, names
@@ -3486,6 +3492,12 @@ def verify_no_request_field_above_microversion_baseline(errors):
              planted_req.replace("FooSpec", "BlockDeviceMappingV2")),
             ("an annotation carrying a trailing comment",
              planted_req.replace('"2.32"', '"2.32" # note')),
+            ("a single-quoted annotation (#412)",
+             planted_req.replace('"2.32"', "'2.32'")),
+            ("a bare (unquoted) annotation",
+             planted_req.replace('"2.32"', "2.32")),
+            ("a single-quoted annotation carrying a trailing comment",
+             planted_req.replace('"2.32"', "'2.32'  # why")),
             ("an annotation outside components.schemas",
              'paths:\n  /x:\n    get:\n      parameters:\n        - name: a\n'
              '          x-nova-microversion: "2.32"\n'),
@@ -3500,6 +3512,16 @@ def verify_no_request_field_above_microversion_baseline(errors):
                 "follows from the old rule and was not measured). It is "
                 "blind again." % label)
             return
+
+    # CONTROL 1c: mismatched quotes are NOT a version. This calls the same
+    # scan() as the sweep. A pattern that accepted `'2.32"` would be reading
+    # text YAML itself rejects.
+    if judge(planted_req.replace('"2.32"', "'2.32\"")):
+        errors.append(
+            "validate.py: the microversion screen parsed a mismatched-quote "
+            "annotation (`'2.32\"`) as a version; the opening and closing "
+            "quote must be the same character.")
+        return
 
     # SECOND CARRIER (2026-12-06). Generated assets (hack/gen-asset-from-upstream.py) carry the same
     # fact as upstream's own `x-openstack: {min-ver, max-ver}` on every selected schema, and no
