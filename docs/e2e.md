@@ -106,7 +106,7 @@ to seed the Secret.
 ## 4. Install this chart
 
 ```bash
-helm install nova oci://ghcr.io/krateo-blueprints/charts/openstack-nova-operator-kog --version 0.1.13 \
+helm install nova oci://ghcr.io/krateo-blueprints/charts/openstack-nova-operator-kog --version 0.1.14 \
   --namespace krateo-system --create-namespace \
   --set nova.url="https://compute.gra11.cloud.ovh.net/v2.1/<projectId>"
 ```
