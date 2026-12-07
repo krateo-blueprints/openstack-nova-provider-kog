@@ -85,51 +85,59 @@ $ helm install nova oci://ghcr.io/krateo-blueprints/charts/openstack-nova-operat
 ```
 
 > [!NOTE]
-> **Current state of `0.1.14`: the OCI registry carries it, the index does not
-> yet.** The install above pins `0.1.14` and an `oci://` install of that version
-> works. The `publish-index` job for `0.1.14` failed, so the index (and
-> therefore Marketplace resolution) still advertises `0.1.13`, as the dated
-> reading below records. This is expected to clear when the index publish is
-> re-run.
-
-> [!NOTE]
-> **The Marketplace index serves `0.1.13`, and this is the index it was read
-> from.** The install above now pins `0.1.14`, so the agreement that held at the
-> previous readings is **broken** — not by a coincidence of timing, but because
-> `0.1.14`'s `publish-index` job failed, as the note above records. The rule that
-> produced this block is unchanged, and is why the numbers below were left alone:
-> the reading below is dated evidence about the index, the pin above is a pin, and
-> bumping a number inside a measurement to match a release would turn evidence
-> into a false claim. Whoever next reads the
-> index should replace this block, not edit its numbers. The previous reading
-> here was `0.1.12 created 2026-11-26T02:31:28Z`; it was replaced because the
-> release moved, and the pins in six documents went stale until a `validate`
-> screen failed on `main` for it.
-> Measured 2026-11-29 at 19:21:15Z from
+> **The Marketplace index serves `0.1.14`, and this is the index it was read
+> from.** The install above pins `0.1.14`, so pin and index agree again. The
+> previous reading recorded a **broken** agreement, and how it broke is worth
+> keeping: `0.1.14`'s `publish-index` job was refused by the publisher's own
+> ownership guard, which compared this repository's `krateo.io/source-repo`
+> annotation (a URL) against the caller's slug and could never find them equal —
+> so the chart sat in the OCI registry while the index still advertised `0.1.13`.
+> Clearing it took three merges (the guard in `krateo-blueprints/charts`, the pin
+> in `krateo-platformops/.github` at tag `3.10.2`, and this repository's
+> `release-oci` pin) and then a re-publish. Re-running the **original** release
+> run would not have worked: an Actions re-run uses the workflow at the original
+> ref, and tag `0.1.14`'s commit still pins the old `release-oci`. `0.1.14` was
+> **not** re-cut — the chart content is byte-identical to the tag (`chart/` tree
+> `62c1668a`), which is what made a dispatch from `main` safe.
+> The rule that produced this block is unchanged: the reading below is dated
+> evidence about the index, the pin above is a pin, and bumping a number inside a
+> measurement to match a release would turn evidence into a false claim. Whoever
+> next reads the index should replace this reading, not edit its numbers — and
+> should keep the general observations that follow it, which are not about any one
+> version. The previous reading here was `0.1.13 created
+> 2026-11-29T19:05:42.263214439Z`, and before it `0.1.12 created
+> 2026-11-26T02:31:28Z`.
+> Measured 2026-12-07 at 12:48:25Z from
 > [krateo-blueprints.github.io/charts/blueprints/index.yaml](https://krateo-blueprints.github.io/charts/blueprints/index.yaml)
-> (HTTP 200, 3,268,192 bytes, `apiVersion: v1`, 823 chart names / 3074 versions
-> parsed, 9 entries for this chart):
+> (HTTP 200, 3,933,334 bytes, `apiVersion: v1`, 818 chart names / 3594 versions
+> parsed, 10 entries for this chart):
 >
 > ```
-> version     0.1.13  created 2026-11-29T19:05:42.263214439Z
-> appVersion  0.1.13
-> digest      fe1ce85002ec2364b391de09fa4a2f1d8bae863111e4c78cf22079202b327d3a
+> version     0.1.14  created 2026-12-07T12:45:14.370473924Z
+> appVersion  0.1.14
+> digest      5877f8e5aadbe211e9f40dd4df1097974c0235d7664835a4a9a38a7d35049b20
 > sources     https://github.com/krateo-blueprints/openstack-nova-provider-kog
 > icon        https://raw.githubusercontent.com/krateo-platformops/.github/main/brand/logo.svg
 > ```
 >
 > **The index again listed the chart before its own release run finished**, which
-> is now three readings rather than two: run 46298817169 started at 19:04:42Z,
-> the entry's `created` stamp is 19:05:42Z — **60 seconds** — and the run did not
-> report success until 19:06:26Z (its `publish-index` job, which writes the
-> entry, finished at 19:06:19Z). Three readings is a pattern worth expecting, not
-> a guarantee; nothing here says what the index serves tomorrow.
+> is now four readings rather than three. At `0.1.13`: run 46298817169 started at
+> 19:04:42Z, the entry's `created` stamp is 19:05:42Z — **60 seconds** — and the
+> run did not report success until 19:06:26Z (its `publish-index` job, which
+> writes the entry, finished at 19:06:19Z). At `0.1.14` the shape repeated within
+> five seconds of the same offset: run 47823121021 started at 12:44:09Z, the
+> entry's stamp is 12:45:14Z — **65 seconds** — its `publish-index` job did not
+> finish until 12:45:51Z, and the run reported success at 12:46:01Z. So the entry
+> was readable **37 seconds before the job that wrote it completed**. Four
+> readings is a pattern worth expecting, not a guarantee; nothing here says what
+> the index serves tomorrow.
 >
 > **The index `digest` is not the digest `helm pull` prints.** The index records
-> the chart archive's sha256 (`fe1ce850…`); `helm pull` reports the OCI
-> **manifest** digest (`sha256:bfc73064…`). Different objects, both correct — and
-> this is the distinction that mattered at `0.1.12`, when two sessions compared
-> digests independently and had to agree on which number meant what.
+> the chart archive's sha256 — `5877f8e5…` in the reading above, `fe1ce850…` at
+> `0.1.13` — while `helm pull` reports the OCI **manifest** digest (at `0.1.13`,
+> `sha256:bfc73064…`). Different objects, both correct — and this is the
+> distinction that mattered at `0.1.12`, when two sessions compared digests
+> independently and had to agree on which number meant what.
 >
 > `0.1.13` is both the first entry in file order and the newest by `created`, so
 > the two possible readings of "newest" agree here and the distinction costs
