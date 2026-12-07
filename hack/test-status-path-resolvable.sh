@@ -93,6 +93,7 @@ DOC
 }
 
 mkroot "$tmp/unres"
+# shellcheck disable=SC2016  # `$ref` is OpenAPI syntax inside a fixture document, not a shell expansion
 GETDOC '                $ref: "#/components/schemas/Missing"' | asset "$tmp/unres" a
 GETDOC '                type: object
                 additionalProperties: true' | asset "$tmp/unres" b
