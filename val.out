@@ -1,0 +1,2 @@
+  syntax gate: diagnostics available here -> ['`is` with a literal', '`return` in `finally`', 'assert on a tuple', 'invalid escape sequence']
+validate.py: all checks passed
