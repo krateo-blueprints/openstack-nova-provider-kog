@@ -275,6 +275,16 @@ jobs:
       - name: The never-surface guard must still be able to fail
         run: bash hack/test-never-surface.sh
 
+      # An arm's DECLARED state must match its MEASURED state, in both directions
+      # (hack/check-arm-preconditions.py, #399). Reads chart/assets directly, so it
+      # depends on no other step's output. The suite proves each exit code with one
+      # fixture per arm, including the registry's real entry.
+      - name: Arm preconditions must match their declared status
+        run: python3 -I hack/check-arm-preconditions.py
+
+      - name: The arm-preconditions guard must still be able to fail
+        run: bash hack/test-arm-preconditions.sh
+
       - name: kubeconform the rendered manifests (built-in kinds)
         run: |
           set -euo pipefail

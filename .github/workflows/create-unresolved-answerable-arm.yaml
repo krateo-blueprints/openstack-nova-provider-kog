@@ -18,6 +18,12 @@ name: create-unresolved-answerable-arm
 # (oasgen 0.26.1 is a hard floor because connector-verbose logged credential headers) and the
 # stand-in logs neither headers nor bodies.
 #
+# CURRENTLY DISABLED (#399). The premise above needs the create verb NOT to declare 202, and
+# attachVolume declares 200/201/202 since #392 (commit 5fc2bc4), so a dispatch VOIDs at its first
+# step. The divergence is declared and guarded by hack/check-arm-preconditions.py, which fails
+# if the asset and the registry's status ever disagree. What this arm should measure instead is
+# open in #399.
+#
 # DISPATCH ONLY, AND IT MUST STAY THAT WAY: the required contexts on main are exactly `validate`
 # and `smoke`. Its offline --self-test is registered in validate.yaml by whoever sequences that
 # file (see the PR body); until then it runs in this workflow's first step.

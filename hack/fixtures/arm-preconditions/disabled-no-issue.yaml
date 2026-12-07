@@ -1,0 +1,6 @@
+arm:
+  asset: with202.yaml
+  operation: op
+  must_not_declare: ["202"]
+  status: DISABLED
+  reason: fixture

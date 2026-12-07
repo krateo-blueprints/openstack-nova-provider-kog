@@ -172,6 +172,7 @@ jobs:
           python3 hack/upstream-watch-report.py --self-test
           python3 hack/drift-empty-arm.py --self-test
           python3 hack/create-unresolved-answerable-arm.py --self-test
+          python3 hack/check-arm-preconditions.py --self-test
 
       # A CRASHED ARM MUST NOT PRINT A FINDING. hack/drift-empty-arm.py died with a NameError (runs 46433480539 and
       # 46433709946); Python exits 1 on any uncaught exception, the workflow's `case` mapped 1 to "FINDING", and a broken

@@ -1,0 +1,7 @@
+paths:
+  /x:
+    post:
+      operationId: op
+      responses:
+        "200": {description: Ok}
+        "202": {description: Ok}
