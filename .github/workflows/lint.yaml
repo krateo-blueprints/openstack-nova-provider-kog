@@ -275,6 +275,16 @@ jobs:
       - name: The never-surface guard must still be able to fail
         run: bash hack/test-never-surface.sh
 
+      # Every declared status path must resolve against its kind's own GET 200
+      # response schema (hack/check-status-path-resolvable.py). Reads chart/ directly.
+      # UNRESOLVABLE (could not decide) is reported and never fails; only ABSENT and
+      # NONOBJECT do. Identifiers are in scope only for a kind with no `get` (#373).
+      - name: Declared status paths must resolve in the GET response schema
+        run: python3 -I hack/check-status-path-resolvable.py
+
+      - name: The status-path guard must still be able to fail
+        run: bash hack/test-status-path-resolvable.sh
+
       # An arm's DECLARED state must match its MEASURED state, in both directions
       # (hack/check-arm-preconditions.py, #399). Reads chart/assets directly, so it
       # depends on no other step's output. The suite proves each exit code with one
