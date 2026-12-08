@@ -4113,14 +4113,26 @@ def verify_chart_version_stamp_is_not_key_anchored(errors):
     an event. The probe then installs a chart it did not stage and reports on it
     confidently.
 
-    Nine sites in this repo stamp the placeholder. Seven substitute it globally
-    (`s/CHART_VERSION/.../g`) and pick up a new key for free; TWO were anchored
-    this way -- probe-lease-readiness.sh and probe-volume-attachment-mapping.sh
-    -- and neither asserted that no placeholder survived, so both would have
-    staged a literal appVersion silently the moment the field was added. The
-    shared release-oci.yaml stamps globally too (line 336), so the published
-    chart was never at risk; only the probes were, which is worse in one
-    respect: a probe is the instrument the other findings are measured with.
+    HISTORY (a past finding, not a current claim): this screen was written when
+    two probes -- probe-lease-readiness.sh and probe-volume-attachment-mapping.sh
+    -- stamped with an anchored `.replace("version: CHART_VERSION", ...)` and
+    neither asserted that no placeholder survived, so both would have staged a
+    literal appVersion silently. Both now substitute globally
+    (`.replace("CHART_VERSION", ...)`) and assert no survivor.
+
+    CENSUS, MEASURED 2026-12-08 with this module's own file selection (hack/*.sh,
+    hack/*.py, scripts/*.py, .github/workflows/*.yaml, minus this file) and
+    _STAMPS_PLACEHOLDER: 25 files carry a stamping line (14 under hack/, 11
+    workflows), ZERO of them anchored. That figure drifts as stampers are added
+    (the earlier "nine" was 25 by this date) and nothing here asserts it; this
+    screen's guarantee is the per-line match below, not the number.
+
+    The published chart is stamped by the shared release-oci.yaml, which
+    substitutes globally (`sed -i "s/CHART_VERSION/${CHART_VERSION}/g..."`, at
+    line 1138 of the revision release.yaml pins, 2026-12-08 -- find it by that
+    text, a line number rots), so only the probes were ever at risk; worse in one
+    respect, because a probe is the instrument the other findings are measured
+    with.
 
     The screen is on the FORM, not on the outcome, because the outcome is
     invisible: there is no error to detect. An anchored search term is the
@@ -4141,7 +4153,14 @@ def verify_chart_version_stamp_is_not_key_anchored(errors):
 
     THE CHAIN IS BROKEN AT BOTH ENDS (measured 2026-11-29). This screen matches a
     FORM, and misses `s#version: CHART_VERSION#...#`, `s/^version: CHART_VERSION/`
-    and `.replace('CHART_VERSION', '1', 1)` -- all three PASS. The backstop it
+    and `.replace('CHART_VERSION', '1', 1)` -- all three PASS (re-measured
+    2026-12-08 against the current regex: still all three). One is PRESENT:
+    hack/test-never-surface.sh stamps `s/^version: CHART_VERSION/` and
+    `s/^appVersion: CHART_VERSION/` as two explicit substitutions, so it is not
+    a defect today, but neither this screen nor _STAMPS_PLACEHOLDER sees it
+    (the `^` breaks both), so a third placeholder key would escape unnoticed.
+    Closing the gap would flag that file, which stamps both keys on purpose; it
+    is left open and disclosed. The backstop it
     leans on, verify_chart_version_stamp_is_verified, is itself satisfiable by a
     comment and by any stamper it does not recognise, so a defect this screen
     misses is not reliably caught there either. What actually covers the
