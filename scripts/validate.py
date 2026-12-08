@@ -3506,7 +3506,8 @@ def verify_boot_index_has_no_lower_bound(errors):
         `minimum: 0`                  rc=1 (bound named)
         flow-style `boot_index: {..}` rc=1 ("no property found")
         `nullable: true` removed      rc=1
-        `"nullable": true` (quoted)   rc=1 (fails safe: reads as no nullable)
+        `"nullable": true` (quoted)   rc=1 (a FALSE POSITIVE then; now accepted,
+                                      since YAML reads it as the same key)
         `"minimum": 0` (quoted)       rc=0  <- WAS A BYPASS; closed below
         `'exclusiveMinimum': 0`       rc=0  <- WAS A BYPASS; closed below
         `minimum : 0` (space)         rc=0  <- WAS A BYPASS; closed below
