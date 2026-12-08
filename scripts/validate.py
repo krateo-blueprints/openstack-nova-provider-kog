@@ -1487,9 +1487,36 @@ def verify_cr_apiversion_consistency(errors):
     MORE LIMITS, measured 2026-11-29 and NOT changed: an `apiVersion` written
     with quotes (`apiVersion: "nova.openstack.krateo.io/v9"`) is not matched by
     the line regex and is skipped silently, and `examples/**/*.yml` is not in
-    the glob. UNVERIFIED: that the smoke backstop named above covers a uniformly
-    wrong value -- the claim is the one this docstring already made, and
-    hack/assert-sample-gvks.py was not read when this note was written.
+    the glob. Re-measured 2026-12-08, both gaps are EMPTY, not populated: 0 files
+    in this screen's selection carry a quoted apiVersion for this group, and no
+    `examples/**/*.yml` exists (the only `.yml` files are .github/dependabot.yml
+    and .github/workflows/security.yml, neither a CR). Latent, not live. An
+    injected quoted `v9` in one sample left this screen at rc=0, while the same
+    edit unquoted failed it, so the gap is real and the injection arm is not a
+    no-op.
+
+    THE SMOKE BACKSTOP, READ 2026-12-08 (code reading AND a real PR run, run
+    47954385123, both oasgen arms). hack/assert-sample-gvks.py COMPARES: it
+    collects `.status.resource.apiVersion` and `.status.configuration.apiVersion`
+    from the live RestDefinitions, refuses an empty published set as VOID (rc 3),
+    refuses more than one value per half, and requires every
+    `nova.openstack.krateo.io/` CR in chart/samples/*.yaml to be a member of the
+    matching set. A uniformly wrong constant therefore fails it. The workflow has
+    no path filter, and the step's `if: env.SMOKE_ACTIVE == 'true'` is true on a
+    pull_request. The step sits after "Compare the fingerprint with main's", which
+    does fail: run 47801125277 shows this step SKIPPED behind that failure, and the
+    `smoke` aggregator then failed, so a skipped step blocks rather than passing.
+    In run 47954385123 the step ran and printed, for both arms, resource
+    `nova.openstack.krateo.io/v2-1`, configuration
+    `nova.openstack.krateo.io/v1alpha1`, "checked 10 sample CR(s)", and OK.
+
+    THE BACKSTOP COVERS ONLY chart/samples/*.yaml. Under that condition it covers
+    a uniformly wrong value; docs/*.md and hack/*.sh are checked by THIS screen
+    for consistency alone and by nothing against the cluster, so a uniform error
+    there is uncovered. Its own regex is also unquoted-only, so a quoted
+    apiVersion in chart/samples is skipped by it too -- but that file is then
+    applied for real by the next step ("THE GUARD"), which would reject a wrong
+    value.
     """
     group = "nova.openstack.krateo.io"
     api_re = re.compile(r"apiVersion:\s*(" + re.escape(group) + r"/[\w.-]+)")
