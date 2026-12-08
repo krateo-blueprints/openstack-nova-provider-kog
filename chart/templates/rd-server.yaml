@@ -72,6 +72,34 @@ spec:
       # the status the create response populated. No find-by verb on purpose: on
       # oasgen 1.9.0 its query parameters are no longer auto-filled from
       # same-named spec fields, and a loose match can adopt another tenant's object.
+      #
+      # ACCEPTED TRADEOFF (decision 2026-12-08): this PUT stays wired although it
+      # leaves a known orphan risk, issue #395, open on purpose. Read before
+      # touching or dropping the verb.
+      # RISK: the only observe route (get) is addressed by status.server.id, which
+      # only the create RESPONSE populates. If the create reaches Nova and the
+      # status write then fails, the server exists and bills and nothing can
+      # address it again. oasgen 1.11.0+ warns of this and asks for a replacement
+      # identifier supplied FROM SPEC, stable and unique.
+      # WHY NONE EXISTS, AND THE CAUSE IS OURS: the PUT body (ServerUpdateRequest,
+      # chart/assets/server.yaml:1114) carries name (:1150), so the only unique
+      # spec-settable field is mutable by this chart's own update verb. key_name is
+      # immutable but shared across servers, so it cannot address one.
+      # UNCERTAIN: a unique token in `metadata` is the one remaining candidate; it needs a
+      # GET /servers/detail route this asset does not declare, and it is unknown whether
+      # a per-verb match set can match a map field's key and value.
+      # WHY NOT DROP IT NOW: dropping the PUT is step 1 of 3 (drop PUT, declare a
+      # list route in the asset, add a findby). No asset declares a list route
+      # today (chart/assets/server.yaml:129, which lists GET /servers as not exposed), so dropping now is a
+      # certain, immediate loss of upstream functionality for zero risk reduction.
+      # WHAT IS UNMEASURED: how often a status write fails. That probability is
+      # what this decision defers on. #395's own position is that rarity does not
+      # excuse unrecoverability; this is chosen despite that, not in ignorance.
+      # REVISIT WHEN: a live reconcile against a real Nova (gated on #375) can
+      # measure the status-write failure rate, re-open then. Also re-open if the
+      # PUT is dropped for any other reason, which changes the premise. This
+      # note is falsified by a spec-settable, immutable, unique field on the GET
+      # response (or a findby that can match one).
       - action: update
         method: PUT
         path: /servers/{id}
