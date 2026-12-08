@@ -15,7 +15,9 @@ bridge" with a space, reported clean, and had missed ten prose mentions
 including the docs landing page. An INCOMPLETE pattern fails exactly like a
 dead one.
 """
+import ast
 import glob
+import hashlib
 import json
 import os
 import re
@@ -40,25 +42,36 @@ import yaml
 # MEASURED PER ENTRY 2026-12-08, by excising each and running scripts/validate.py
 # (baseline clean, restored clean):
 #
-#   docs/medium-article.md                      rc=1  LOAD-BEARING
+#   docs/medium-article.md                      rc=1  LOAD-BEARING  sha256:385c580e2feb
 #       authentication.bearer is not a generated CRD field (line 188), and the
 #       apiVersion screen flags v1alpha1 Instance at line 298 against v2-1 samples
-#   docs/medium-openstack-compute-operator.md   rc=1  LOAD-BEARING
+#   docs/medium-openstack-compute-operator.md   rc=1  LOAD-BEARING  sha256:43c6a4a8ab49
 #       same apiVersion disagreement (line 147), plus an install from the working
 #       tree at line 119 which helm refuses
-#   docs/article.html                           rc=1  LOAD-BEARING
+#   docs/article.html                           rc=1  LOAD-BEARING  sha256:1d4a4bf2e36b
 #       the HTML render of medium-article.md, added to this registry on
 #       2026-12-08 when the unstampable-install screen stopped being .md-only.
 #       Excised, the screen flags lines 12 and 29 -- and line 12 is the reader
 #       WARNING, which quotes the command verbatim. That is by design: the
 #       screen refuses to exempt a "no longer works" phrase, because any such
 #       phrase would also silence a real finding.
-#   docs/log.md                                 rc=0  NOT load-bearing TODAY
+#   docs/log.md                                 rc=0  NOT load-bearing TODAY  UNPINNED
+#       deliberately unpinned: an append-only log, so a content hash would go
+#       stale on every append and demand a re-measure that returns rc=0 each time
 #
 # `docs/log.md` is KEPT deliberately despite that. It is an append-only historical
 # log, so its exemption is forward-looking by design -- unlike release.md, whose
 # content is meant to stay current. Re-measure when any entry's file changes shape;
 # a second entry going rc=0 is a reason to ask whether it still belongs.
+#
+# EVERY LOAD-BEARING VERDICT IS PINNED to the first 12 hex of the sha256 of its
+# file's bytes (`sha256:<12hex>` on the verdict line), and
+# verify_historical_docs_census_is_complete FAILS when the file no longer matches:
+# the recorded verdict was measured against different content. To clear it,
+# re-measure (excise the entry, run this validator) and then update the verdict
+# AND the hash together. The one opt-out is the literal word UNPINNED, allowed
+# only on an rc=0 entry and only with its reason on the lines below it, so
+# "deliberately unpinned" is distinguishable from "forgot".
 #
 # THE ENTRY COUNT AND THE CENSUS COUNT MUST AGREE, and
 # verify_historical_docs_census_is_complete enforces that rather than asking a
@@ -2645,11 +2658,18 @@ def verify_historical_docs_census_is_complete(errors):
     checks only that it was PERFORMED for every entry -- set equality between the
     tuple and the censused names.
 
-    THAT LIMIT IS REAL AND STATED RATHER THAN IMPLIED: a censused entry whose
-    recorded rc is WRONG, or has gone stale because the file changed shape,
-    passes here. The comment asks for a re-measure when an entry changes shape,
-    and nothing enforces that. What this screen removes is the SILENT case -- an
-    entry sitting in the registry with no verdict at all.
+    LOAD-BEARING ENTRIES ARE ALSO HASH-PINNED (#422). Each rc=1 verdict carries
+    `sha256:<12hex>` of its file, and a mismatch fails naming the file. An
+    append-only rc=0 entry opts out with the literal word UNPINNED (rc=0 only):
+    pinning it would fail on every append and demand a re-measure that returns
+    the same rc, which is a gate that gets suppressed.
+
+    THE LIMITS ARE REAL AND STATED RATHER THAN IMPLIED: a hash proves the file
+    is UNCHANGED, not that the recorded rc is right. It closes "the file moved
+    and nobody re-measured", not "the measurement was wrong when taken". An
+    UNPINNED entry's verdict can still go stale silently; that is the accepted
+    price of not firing on every append. And a re-measure that is skipped by
+    just updating the hash passes -- the hash is a prompt, not a proof.
 
     Both halves are parsed from this file's own source, so a reformatting that
     defeats either parser yields an empty set and fails LOUD against the other
@@ -2669,8 +2689,14 @@ def verify_historical_docs_census_is_complete(errors):
                       "The declaration was reformatted; fix this parser rather "
                       "than deleting the screen.")
         return
-    entries = set(re.findall(r'"([^"]+)"', tup.group(1)))
-    censused = set(re.findall(r"^#   (\S+\.(?:md|html))\s+rc=", src, re.M))
+    try:
+        entries = {e.value for e in ast.parse(
+            "HISTORICAL_DOCS = (" + tup.group(1) + ")").body[0].value.elts}
+    except (SyntaxError, AttributeError, IndexError):
+        entries = set()
+    verdicts = {m.group(1): m.group(2) for m in re.finditer(
+        r"^#   (\S+\.(?:md|html))\s+(rc=.*)$", src, re.M)}
+    censused = set(verdicts)
 
     if not entries:
         errors.append("validate.py: the HISTORICAL_DOCS tuple parsed to ZERO "
@@ -2692,6 +2718,37 @@ def verify_historical_docs_census_is_complete(errors):
             f"which is NOT in HISTORICAL_DOCS. Either the entry was removed and "
             f"its census line should go too, or the name is misspelt and an "
             f"entry is going unmeasured.")
+
+    for name in sorted(entries & censused):
+        verdict = verdicts[name]
+        pin = re.search(r"\bsha256:([0-9a-f]{12})\b", verdict)
+        unpinned = re.search(r"\bUNPINNED\b", verdict)
+        if bool(pin) == bool(unpinned):
+            errors.append(
+                f"validate.py: census entry {name} must carry exactly one of "
+                f"`sha256:<12hex>` or `UNPINNED`; got "
+                f"{'both' if pin else 'neither'}.")
+        elif unpinned:
+            if not re.search(r"\brc=0\b", verdict):
+                errors.append(
+                    f"validate.py: census entry {name} is UNPINNED but is not "
+                    f"rc=0. Only a NOT-load-bearing entry may opt out; a "
+                    f"load-bearing verdict must be pinned.")
+        else:
+            try:
+                with open(name, "rb") as fh:
+                    actual = hashlib.sha256(fh.read()).hexdigest()[:12]
+            except OSError as e:
+                errors.append(f"validate.py: cannot read {name} to check its "
+                              f"census pin ({e}); that is a failure, not a pass.")
+                continue
+            if actual != pin.group(1):
+                errors.append(
+                    f"validate.py: {name} no longer matches the hash its "
+                    f"census verdict was measured against (recorded "
+                    f"{pin.group(1)}, now {actual}). The recorded verdict must "
+                    f"be re-measured: excise the entry, run this validator, "
+                    f"then update the verdict and the hash together.")
 
 
 def verify_no_unstampable_install(errors):
