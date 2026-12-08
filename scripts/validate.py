@@ -25,18 +25,17 @@ import warnings
 
 import yaml
 
-# Docs that are dated evidence or a changelog: they record what was true at a
-# past version ON PURPOSE, and rewriting them would destroy the record. The
+# Docs exempted from the live-correctness screens: they record what was true at
+# a past version ON PURPOSE, and rewriting them would destroy the record. The
 # published articles additionally carry a superseded banner at the top, so a
 # reader is told at the point of reading rather than having to notice a date.
 #
-# docs/release.md WAS LISTED HERE AND IS NOT: it is a live runbook, not a record,
-# and un-exempting it changed no screen's result (measured 2026-11-29), so the
-# entry was not load-bearing and only hid future drift in a document readers act on.
-# Docs exempted from the live-correctness screens. An exemption must be LOAD-BEARING:
-# excise each entry and run the real gate, because a dead one reads as "this file needs
-# exempting" and can later mask a real finding. `docs/release.md` was in here and was
-# removed once measured -- it is a live runbook and un-exempting it changed no result.
+# AN EXEMPTION MUST BE LOAD-BEARING: excise each entry and run the real gate,
+# because a dead one reads as "this file needs exempting" and can later mask a
+# real finding. `docs/release.md` was listed here and is not: it is a live
+# runbook rather than a record, and un-exempting it changed no screen's result
+# (measured 2026-11-29), so the entry only hid future drift in a document that
+# readers act on.
 #
 # MEASURED PER ENTRY 2026-12-08, by excising each and running scripts/validate.py
 # (baseline clean, restored clean):
@@ -47,17 +46,43 @@ import yaml
 #   docs/medium-openstack-compute-operator.md   rc=1  LOAD-BEARING
 #       same apiVersion disagreement (line 147), plus an install from the working
 #       tree at line 119 which helm refuses
+#   docs/article.html                           rc=1  LOAD-BEARING
+#       the HTML render of medium-article.md, added to this registry on
+#       2026-12-08 when the unstampable-install screen stopped being .md-only.
+#       Excised, the screen flags lines 12 and 29 -- and line 12 is the reader
+#       WARNING, which quotes the command verbatim. That is by design: the
+#       screen refuses to exempt a "no longer works" phrase, because any such
+#       phrase would also silence a real finding.
 #   docs/log.md                                 rc=0  NOT load-bearing TODAY
 #
 # `docs/log.md` is KEPT deliberately despite that. It is an append-only historical
 # log, so its exemption is forward-looking by design -- unlike release.md, whose
 # content is meant to stay current. Re-measure when any entry's file changes shape;
 # a second entry going rc=0 is a reason to ask whether it still belongs.
+#
+# THE ENTRY COUNT AND THE CENSUS COUNT MUST AGREE, and
+# verify_historical_docs_census_is_complete enforces that rather than asking a
+# reader to notice -- this registry went stale twice on 2026-12-08.
 HISTORICAL_DOCS = (
     "docs/medium-article.md",
+    "docs/article.html",
     "docs/medium-openstack-compute-operator.md",
     "docs/log.md",
 )
+
+
+def _own_source():
+    """This file's own text, or None if it cannot be read.
+
+    A screen that checks a claim written in THIS file must read the file rather
+    than reconstruct the claim from the parsed module -- a comment is not an
+    object. Returns None instead of raising, so the caller can report "not
+    checked" as a FAILURE rather than letting an exception read as a clean run.
+    """
+    try:
+        return open(__file__, encoding="utf-8").read()
+    except (OSError, UnicodeDecodeError, NameError):
+        return None
 
 
 def _docs():
@@ -2600,6 +2625,75 @@ def verify_doc_filenames_exist(errors):
                       f"An exemption that is no longer needed hides a check.")
 
 
+def verify_historical_docs_census_is_complete(errors):
+    """Every HISTORICAL_DOCS entry must carry a verdict in the census above it.
+
+    THIS REGISTRY WENT STALE TWICE ON 2026-12-08, which is why this is a gate
+    and not a comment asking a reader to compare two numbers.
+
+    First: `docs/release.md` was exempt and its exemption was DEAD -- excised, it
+    changed no screen's result, so it was removed. Second, hours later, and the
+    reason this screen exists: `docs/article.html` was ADDED to the tuple when
+    the unstampable-install screen stopped being .md-only, and the per-entry
+    census directly above the tuple was left listing three entries. An exemption
+    with no censused verdict is precisely what the census was written to prevent
+    -- a reader sees a documented registry and stops looking.
+
+    THE VERDICT CANNOT BE DERIVED HERE. It comes from excising the entry and
+    running the whole validator, which this screen will not do: it is itself
+    inside that validator. So the measurement stays a human act, and this screen
+    checks only that it was PERFORMED for every entry -- set equality between the
+    tuple and the censused names.
+
+    THAT LIMIT IS REAL AND STATED RATHER THAN IMPLIED: a censused entry whose
+    recorded rc is WRONG, or has gone stale because the file changed shape,
+    passes here. The comment asks for a re-measure when an entry changes shape,
+    and nothing enforces that. What this screen removes is the SILENT case -- an
+    entry sitting in the registry with no verdict at all.
+
+    Both halves are parsed from this file's own source, so a reformatting that
+    defeats either parser yields an empty set and fails LOUD against the other
+    rather than comparing nothing with nothing and passing.
+    """
+    src = _own_source()
+    if src is None:
+        errors.append("validate.py: own source unreadable, so the "
+                      "HISTORICAL_DOCS census is NOT checked. That is a "
+                      "failure, not a pass.")
+        return
+
+    tup = re.search(r"^HISTORICAL_DOCS = \((.*?)^\)", src, re.S | re.M)
+    if not tup:
+        errors.append("validate.py: cannot find the HISTORICAL_DOCS tuple in "
+                      "this file's own source, so its census cannot be checked. "
+                      "The declaration was reformatted; fix this parser rather "
+                      "than deleting the screen.")
+        return
+    entries = set(re.findall(r'"([^"]+)"', tup.group(1)))
+    censused = set(re.findall(r"^#   (\S+\.(?:md|html))\s+rc=", src, re.M))
+
+    if not entries:
+        errors.append("validate.py: the HISTORICAL_DOCS tuple parsed to ZERO "
+                      "entries, which is not a pass -- the parser is broken.")
+        return
+
+    missing = sorted(entries - censused)
+    extra = sorted(censused - entries)
+    if missing:
+        errors.append(
+            f"validate.py: {len(missing)} HISTORICAL_DOCS entr"
+            f"{'y' if len(missing) == 1 else 'ies'} exempted with NO censused "
+            f"verdict: {', '.join(missing)}. Excise each, run this validator, "
+            f"and record the rc beside the others -- an exemption nobody has "
+            f"measured is the one that masks a real finding.")
+    if extra:
+        errors.append(
+            f"validate.py: the census records a verdict for {', '.join(extra)}, "
+            f"which is NOT in HISTORICAL_DOCS. Either the entry was removed and "
+            f"its census line should go too, or the name is misspelt and an "
+            f"entry is going unmeasured.")
+
+
 def verify_no_unstampable_install(errors):
     """No live doc may tell a reader to `helm install ./chart`.
 
@@ -2642,8 +2736,18 @@ def verify_no_unstampable_install(errors):
     continued lines before matching and matches the target as a TOKEN (`./chart`,
     `chart`, `chart/`, `$PWD/chart`), with arms for both spellings and for the
     correct lines that must not fire (`charts/...`, `-f chart/ci/...`). Still
-    NOT covered: a non-.md file (hack scripts, workflows) -- docs only -- and a
-    command assembled through a variable.
+    NOT covered: a command assembled through a variable (measured 2026-12-08:
+    the only two such sites, hack/probe-401.sh and probe-observe-rejection.sh,
+    pass a STAMPED STAGED copy, which is correct).
+
+    UPDATED 2026-12-08: the selection is no longer .md only. Measured by
+    enumerating every tracked file outside `_docs()` that names `helm install`
+    or `helm upgrade`: two were live defects -- docs/article.html (the HTML
+    render of the historical article, which carried the unstampable command but
+    NOT the reader warning its .md twin has) and a cleanup instruction printed by
+    hack/probe-observe-rejection.sh. The screen now also reads docs/*.html (with
+    `<br>` as a line break), hack/* and .github/workflows/*. Workflows stage a
+    chart at /tmp/stage/chart, which the token rule does not match.
     """
     # THE TARGET IS A TOKEN, NOT A SUBSTRING: `./chart`, `chart/`, `chart`,
     # `$PWD/chart`, quoted or not, followed by a separator. `charts/...`
@@ -2653,20 +2757,57 @@ def verify_no_unstampable_install(errors):
         r"""\bhelm\b[^\n]*\b(?:install|upgrade)\b[^\n]*"""
         r"""(?<![^\s"'=])(?:\./|\$PWD/|\$\{PWD\}/)?chart/?(?=[\s"'\\;|&)]|$)""")
 
+    # In a SCRIPT, `helm` inside a quoted message ("helm could not install the
+    # chart ...") is prose, not a command. Measured 2026-12-08: unanchored, the
+    # pattern fired on two `void "helm could not install the chart"` lines. So
+    # outside .md/.html the command word must start the line or follow a shell
+    # control word (`if`, `!`, `&&`, `||`, `;`, `{`, `(`, `then`, `do`).
+    cmd_script = re.compile(
+        r"""^\s*(?:[$#]\s*)*(?:(?:if|then|do|!|&&|\|\||;|\{|\()\s*)*"""
+        + cmd.pattern)
+
     bad = 'helm upgrade --install nova-kog ./chart -n krateo-system \\'
     # The two spellings that PASSED on 2026-11-29 (measured by injection into
     # README.md): the target on a continuation line, and `chart/` with no dot.
     bad_cont = ["helm upgrade --install nova-kog \\", "  ./chart -n krateo-system"]
     bad_nodot = 'helm install nova chart/ -n krateo-system'
+    bad_html = ('<pre>helm upgrade --install nova-kog ./chart -n krateo-system '
+                '\\<br>  --set a=b</pre>')
+    good_staged = 'helm upgrade --install nova /tmp/stage/chart -n "$NS" \\'
     good_oci = ('helm upgrade --install nova-kog '
                 'oci://ghcr.io/krateo-blueprints/charts/openstack-nova-operator-kog '
                 '--version 0.1.5 \\')
     good_prose = "Installing from a clone instead (`./chart`) needs the placeholder stamped"
     good_inside = 'helm template x oci://r/c --version 1.2.3 -f chart/ci/render-values.yaml'
 
-    def find(lines):
-        return [n for n, text in _logical_lines(lines) if cmd.search(text)]
+    def find(lines, rx=None):
+        rx = rx or cmd
+        return [n for n, text in _logical_lines(lines) if rx.search(text)]
 
+    def read_lines(path):
+        text = open(path, encoding="utf-8").read()
+        if path.endswith(".html"):
+            text = re.sub(r"<br\s*/?>", "\n", text)
+        return text.splitlines()
+
+    if not find(re.sub(r"<br\s*/?>", "\n", bad_html).splitlines()):
+        errors.append("validate.py: the unstampable-install screen does not see "
+                      "an install inside an HTML <pre> (`<br>` line breaks), "
+                      "which docs/article.html carried unseen until 2026-12-08")
+        return
+    if not find(['  helm upgrade --install nova-probe ./chart -n ns'], cmd_script):
+        errors.append("validate.py: the unstampable-install screen does not see "
+                      "an install at the start of a SCRIPT line")
+        return
+    if find(['  void "helm could not install the chart pointing at $1."'],
+            cmd_script):
+        errors.append("validate.py: the unstampable-install screen fires on "
+                      "script PROSE, so it would block a probe's error message")
+        return
+    if find([good_staged]):
+        errors.append("validate.py: the unstampable-install screen fires on a "
+                      "STAGED chart path, so it would block every workflow")
+        return
     if not find([bad]):
         errors.append("validate.py: the unstampable-install screen fails its "
                       "known-BAD assertion; the six commands it was written for "
@@ -2689,16 +2830,21 @@ def verify_no_unstampable_install(errors):
             return
 
     hits = []
-    for path in _docs():
+    selection = (list(_docs())
+                 + sorted(glob.glob("docs/**/*.html", recursive=True))
+                 + sorted(p for p in glob.glob("hack/*") if os.path.isfile(p))
+                 + sorted(glob.glob(".github/workflows/*.y*ml")))
+    for path in selection:
         if path.replace(os.sep, "/") in HISTORICAL_DOCS:
             continue
         try:
-            lines = open(path, encoding="utf-8").read().splitlines()
-        except OSError as e:
+            lines = read_lines(path)
+        except (OSError, UnicodeDecodeError) as e:
             errors.append(f"{path}: unreadable, so it is NOT screened for an "
                           f"unstampable install ({e})")
             continue
-        for n in find(lines):
+        rx = cmd if path.endswith((".md", ".html")) else cmd_script
+        for n in find(lines, rx):
             hits.append(f"{path}:{n}")
     if hits:
         errors.append(
@@ -4941,6 +5087,7 @@ def _registered_checks():
                   verify_every_script_is_exercised,
                   verify_doc_filenames_exist,
                   verify_no_unstampable_install,
+                  verify_historical_docs_census_is_complete,
                   verify_documented_chart_version,
                   verify_no_credential_following_redirects,
                   verify_release_dry_run_gates_every_mutation,
