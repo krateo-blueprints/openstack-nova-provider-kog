@@ -42,6 +42,13 @@ maintainers:
 # with openstack.org's own root returning 200 as the control, so the site moved the file.
 # Nothing caught it: a dead third-party URL is still a syntactically valid https icon, and
 # the chart had never been published since, so no card had ever rendered it.
+# PINNED TO AN IMMUTABLE COMMIT SHA, not to `main`. Org rule, decided 2026-12-01: a
+# chart icon must sit on an immutable ref, and the charts gate refuses `/main/` and
+# branch raw URLs. A published chart version carries this URL forever, so a mutable ref
+# lets a later edit or move silently change -- or break -- the card of every version
+# already published. The sha is the commit that ADDED the file. A tag would also be
+# immutable but does not exist when this file is written; a commit sha has no such
+# chicken-and-egg problem. The icon screen now refuses a mutable ref, for either org.
 # SELF-HOSTED (decided 2026-12-08): the file is committed at docs/images/icon.svg, a
 # byte-identical copy of the org's brand/logo.svg (5219 B, same blob sha), so
 # scripts/validate.py fails OFFLINE if it is ever deleted -- an arm that could never run
@@ -59,7 +66,7 @@ maintainers:
 # 598516685 while krateo-platformops/.github is id 1321549608, both public and unarchived.
 # That second case serves DIFFERENT content under a name you believe is right, with no error.
 # The test is the repository ID, not the HTTP status: both answer 200.
-icon: https://raw.githubusercontent.com/krateo-blueprints/openstack-nova-provider-kog/main/docs/images/icon.svg
+icon: https://raw.githubusercontent.com/krateo-blueprints/openstack-nova-provider-kog/747bd24bc459e2afd36cc57245df2734a24530b7/docs/images/icon.svg
 annotations:
   # org standard R3: a chart that ships its CompositionDefinition inside chart/ is not required to be named after
   # the repository, but this annotation must equal https://github.com/krateo-blueprints/<live repository name>.

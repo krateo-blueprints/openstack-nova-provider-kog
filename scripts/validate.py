@@ -3219,6 +3219,11 @@ def verify_chart_icon_is_org_controlled(errors):
     OK_PREFIXES = ("https://raw.githubusercontent.com/krateo-platformops/",
                    "https://raw.githubusercontent.com/krateo-blueprints/")
     DEAD_ORG = "krateoplatformops"
+    # A full commit sha. A short sha is refused too: it is not guaranteed
+    # unique forever, and raw.githubusercontent resolves a branch name of the
+    # same shape, so accepting 7 hex would accept a branch literally named
+    # `abc1234`.
+    _IMMUTABLE_REF = re.compile(r"[0-9a-f]{40}")
 
     def judge(url):
         """Return a complaint about `url`, or None if it is acceptable.
@@ -3241,6 +3246,25 @@ def verify_chart_icon_is_org_controlled(errors):
             return (f"the icon is not under a Krateo-controlled path, so it can "
                     f"rot without warning -- the previous value did exactly "
                     f"that (openstack.org, HTTP 404): {url!r}")
+        # THE REF MUST BE IMMUTABLE. Org rule, decided 2026-12-01: a chart icon
+        # sits on an immutable ref, and the charts gate refuses `/main/` and
+        # branch raw URLs. The reason is not tidiness -- a published chart
+        # version carries this URL forever, so a mutable ref means a later edit
+        # or move silently changes, or breaks, the Marketplace card of every
+        # version already published. A commit sha is used rather than a tag
+        # because the tag does not exist when Chart.yaml is written.
+        rest = url[len("https://raw.githubusercontent.com/"):]
+        bits = rest.split("/", 3)
+        if len(bits) < 4 or not bits[3]:
+            return (f"the icon names no file path under "
+                    f"{bits[0] if bits else '?'}/{bits[1] if len(bits) > 1 else '?'}"
+                    f", so there is nothing to serve: {url!r}")
+        ref, rel = bits[2], bits[3]
+        if not _IMMUTABLE_REF.fullmatch(ref):
+            return (f"the icon is pinned to the MUTABLE ref {ref!r}, so a later "
+                    f"edit or move of {rel!r} would change -- or break -- the "
+                    f"card of every chart version already published with this "
+                    f"URL. Pin a 40-hex commit sha instead: {url!r}")
         return None
 
     # Prove the judgement discriminates before trusting it on the real value.
@@ -3252,10 +3276,29 @@ def verify_chart_icon_is_org_controlled(errors):
         ("http://raw.githubusercontent.com/krateo-platformops/.github/main/"
          "brand/logo.svg", True),
         ("", True),
+        # BOTH OF THESE WERE ACCEPTED UNTIL 2026-12-08 AND ARE NOW REFUSED.
+        # They are org-controlled, which is necessary and was all this screen
+        # used to ask; they are also pinned to a MUTABLE ref, which lets a
+        # later edit change an already-published card. The org path is listed
+        # here as well as our own, because the property is about the REF, not
+        # about which repository hosts the file.
         ("https://raw.githubusercontent.com/krateo-platformops/.github/main/"
-         "brand/logo.svg", False),
+         "brand/logo.svg", True),
         ("https://raw.githubusercontent.com/krateo-blueprints/"
-         "openstack-nova-provider-kog/main/docs/images/icon.svg", False),
+         "openstack-nova-provider-kog/main/docs/images/icon.svg", True),
+        # A branch whose NAME looks like a short sha -- refused, which is why
+        # the pattern demands the full 40.
+        ("https://raw.githubusercontent.com/krateo-blueprints/"
+         "openstack-nova-provider-kog/747bd24/docs/images/icon.svg", True),
+        # No file path at all.
+        ("https://raw.githubusercontent.com/krateo-blueprints/"
+         "openstack-nova-provider-kog/", True),
+        # ACCEPTED: immutable ref, either org.
+        ("https://raw.githubusercontent.com/krateo-blueprints/"
+         "openstack-nova-provider-kog/"
+         "747bd24bc459e2afd36cc57245df2734a24530b7/docs/images/icon.svg", False),
+        ("https://raw.githubusercontent.com/krateo-platformops/.github/"
+         "0123456789abcdef0123456789abcdef01234567/brand/logo.svg", False),
     )
     for url, want_complaint in cases:
         got = judge(url)
@@ -3280,15 +3323,32 @@ def verify_chart_icon_is_org_controlled(errors):
         errors.append(f"{path}: {complaint}")
 
     # A self-hosted icon must point at a file that is actually committed.
+    #
+    # THIS ARM READS HEAD, NOT THE PUBLISHED REF, and that distinction is the
+    # whole reason the ref is now pinned. Before the pin it was the defect: the
+    # URL said `/main/`, this arm checked HEAD, and nothing connected the two --
+    # so a later edit changed the published card with the screen still green. I
+    # wrote at the time that the risk was "within this repo's control and gated
+    # by this screen". The second half was FALSE and is recorded here rather
+    # than quietly dropped.
+    #
+    # With an immutable ref the arm's job changes rather than disappears. An
+    # edit at HEAD can no longer affect a published card at all, so what is
+    # left to catch is a typo in the path, and a pin left orphaned by a
+    # deletion. Both are caught by existence at HEAD.
     url = m.group(1)
     own = ("https://raw.githubusercontent.com/krateo-blueprints/"
-           "openstack-nova-provider-kog/main/")
+           "openstack-nova-provider-kog/")
     if url.startswith(own):
-        rel = url[len(own):]
+        tail = url[len(own):].split("/", 1)
+        rel = tail[1] if len(tail) == 2 else ""
         if rel and not os.path.exists(rel):
             errors.append(f"{path}: the icon is self-hosted at {rel!r}, but no "
-                          f"such file is committed, so the published icon would "
-                          f"404 exactly as the previous one did.")
+                          f"such file is committed at HEAD. Either the path is "
+                          f"a typo, or the file was deleted and the pin is now "
+                          f"orphaned -- the published card still renders from "
+                          f"the pinned sha, so this fails quietly in the "
+                          f"registry rather than loudly here.")
 
 
 def verify_no_header_parameters_in_assets(errors):
