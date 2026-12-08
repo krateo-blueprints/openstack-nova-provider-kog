@@ -2960,9 +2960,36 @@ def verify_chart_icon_is_org_controlled(errors):
     because a third party reorganised their CDN. That is fully checkable
     offline and is the real lesson of the 404.
 
-    IT ALSO REFUSES THE UNHYPHENATED ORG. `raw.githubusercontent.com/
-    krateoplatformops/...` (no hyphen) resolves **200** through GitHub's
-    org-rename redirect, so it fails silently and forever. The hyphenated
+    IT ALSO REFUSES THE UNHYPHENATED ORG, and the reason is NOT the single
+    mechanism this paragraph used to name. It said the unhyphenated org
+    "resolves 200 through GitHub's org-rename redirect". Measured 2026-12-08,
+    there are TWO mechanisms and which one applies depends on the REPOSITORY:
+
+        krateoplatformops/krateo    -> id 435453406, the SAME id as the
+                                       hyphenated one: a genuine transfer
+                                       alias. The icon bytes are identical
+                                       (200, 5219 B on both spellings).
+        krateoplatformops/.github   -> id 598516685, while the hyphenated
+                                       .github is id 1321549608. TWO DISTINCT
+                                       REPOSITORIES, both public, both
+                                       unarchived; the unhyphenated one was
+                                       still pushed to on 2026-11-09.
+
+    THE SECOND IS THE DANGEROUS ONE, and the old wording hid it. A redirect
+    lands a reader on the RIGHT content under a wrong name. A same-named
+    independent repository lands them on DIFFERENT content under a name they
+    believe is right -- no error, no warning. That is the shape that once
+    produced a fully-evidenced wrong conclusion about this org and had it
+    relayed to two peer sessions.
+
+    The test that distinguishes them is the REPOSITORY ID, not the HTTP status:
+    both answer 200. Compare ids, never status.
+
+    For THIS chart's current icon path the unhyphenated spelling 404s today,
+    because the unhyphenated `.github` happens not to carry `brand/logo.svg`.
+    That is a property of someone else's repository contents, which anyone with
+    write access there can change at any time -- it is NOT a protection, which
+    is why the guard below is unconditional. The hyphenated
     `krateo-platformops` is the live org. See the hyphen-trap note in the repo
     docs -- this is the same trap in a different field.
 
@@ -2993,8 +3020,21 @@ def verify_chart_icon_is_org_controlled(errors):
     `krateo-platformops/.github/main/gone.svg` PASSES. The live value points
     into ANOTHER repository (krateo-platformops/.github), so the self-hosted
     "file must be committed" arm below never runs on it. The screen does not
-    fetch the URL (it returned 200 when last fetched by hand). Left as is: a
-    decision on whether to fetch, or to self-host, is not made.
+    fetch the URL.
+
+    THAT UNFETCHED VALUE IS LIVE AS OF 2026-12-08, measured rather than
+    remembered -- the previous note said only "it returned 200 when last fetched
+    by hand", which dates nothing:
+
+        authoritative   contents API, krateo-platformops/.github @ main:
+                        brand/logo.svg present, 5219 B, the only file in brand/
+        CDN             raw.githubusercontent.com -> 200, 5219 B, image/svg+xml
+        must-404 ctrl   brand/zz-probe-not-a-file.svg -> 404 on both
+
+    The byte counts agree, so the CDN is serving the committed blob rather than
+    a stale cache entry. Left as is: a decision on whether to fetch in CI, or
+    to self-host, is not made -- but the value is known good today, which is
+    what the old parenthesis was reaching for.
     """
     path = "chart/Chart.yaml"
     try:
@@ -3021,8 +3061,10 @@ def verify_chart_icon_is_org_controlled(errors):
         if not url.startswith("https://"):
             return f"the icon is not https: {url!r}"
         if DEAD_ORG in url:
-            return (f"the icon names the UNHYPHENATED org, which resolves 200 "
-                    f"through a rename redirect and so fails silently: {url!r}")
+            return (f"the icon names the UNHYPHENATED org. Depending on the "
+                    f"repository that is either a transfer alias or a DIFFERENT "
+                    f"repository of the same name; both answer 200, so it fails "
+                    f"silently either way: {url!r}")
         if not url.startswith(OK_PREFIXES):
             return (f"the icon is not under a Krateo-controlled path, so it can "
                     f"rot without warning -- the previous value did exactly "
