@@ -82,7 +82,18 @@ jobs:
           - arm: floor
             oasgen: "0.54.1"
           - arm: platform
-            oasgen: "0.98.0"      # installer 0.3.728 chart/files/component-pins.yaml (oasgen-provider and -crds both 0.98.0), read at the tag 2026-11-29
+            # 0.98.0 MIRRORS WHAT THE PLATFORM ACTUALLY RUNS, NOT THE INSTALLER PIN.
+            # The citation used to point at installer component-pins.yaml, and that
+            # was wrong in a way that would have broken this arm's purpose: the pin
+            # moved to 1.11.0 (installer main 75da3f9, #1453, 2026-12-08) while
+            # krateo-057 and krateo-demo both OVERRIDE oasgen in spec.components to
+            # 0.98.0 -- and on 057, 94 of 94 components carry a version override, so
+            # EVERY component resolves from the Installer CR and the pins file
+            # describes a file rather than a deployment. 057 runs
+            # oasgen-provider:0.98.0 with rest-dynamic-controller:0.98.0.
+            # So re-read this against the LIVE Installer CR, never against
+            # component-pins.yaml. Confirmed by installer's session 2026-12-08.
+            oasgen: "0.98.0"
     # The check name RESOLVES to the same string as before on pull_request and
     # push (inputs.oasgen_version is empty there), so the required context and
     # the aggregator are untouched.
