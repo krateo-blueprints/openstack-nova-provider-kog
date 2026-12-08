@@ -42,10 +42,24 @@ maintainers:
 # with openstack.org's own root returning 200 as the control, so the site moved the file.
 # Nothing caught it: a dead third-party URL is still a syntactically valid https icon, and
 # the chart had never been published since, so no card had ever rendered it.
-# This is the org standard: 1247 entries in the live blueprints index use this exact path.
-# Do NOT use raw.githubusercontent.com/krateoplatformops/... (no hyphen) -- 385 index entries
-# still do, and it resolves 200 through GitHub's org-rename redirect, so it fails silently.
-icon: https://raw.githubusercontent.com/krateo-platformops/.github/main/brand/logo.svg
+# SELF-HOSTED (decided 2026-12-08): the file is committed at docs/images/icon.svg, a
+# byte-identical copy of the org's brand/logo.svg (5219 B, same blob sha), so
+# scripts/validate.py fails OFFLINE if it is ever deleted -- an arm that could never run
+# while the icon pointed into another repository. Older chart versions already in the index
+# keep the org-hosted path, which remains a valid org path.
+# THIS DEVIATES FROM THE ORG STANDARD ON PURPOSE: 1247 entries in the live blueprints index
+# (measured 2026-11-10, and these counts drift) point at krateo-platformops/.github. The
+# trade is deliberate -- a cross-repo path cannot be checked offline, and a move there breaks
+# every chart pointing at it. The cost is that this copy can drift from the org's brand art,
+# so a brand change is now a deliberate PR here.
+# Do NOT use raw.githubusercontent.com/krateoplatformops/... (no hyphen). It answers 200 by
+# TWO mechanisms and only one is benign (measured 2026-12-08): for a TRANSFERRED repo it is
+# an alias to the hyphenated org -- same repo id, right content. For a name that exists
+# independently in BOTH orgs it is a DIFFERENT REPOSITORY -- krateoplatformops/.github is id
+# 598516685 while krateo-platformops/.github is id 1321549608, both public and unarchived.
+# That second case serves DIFFERENT content under a name you believe is right, with no error.
+# The test is the repository ID, not the HTTP status: both answer 200.
+icon: https://raw.githubusercontent.com/krateo-blueprints/openstack-nova-provider-kog/main/docs/images/icon.svg
 annotations:
   # org standard R3: a chart that ships its CompositionDefinition inside chart/ is not required to be named after
   # the repository, but this annotation must equal https://github.com/krateo-blueprints/<live repository name>.
