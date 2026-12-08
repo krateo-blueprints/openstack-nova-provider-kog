@@ -3178,9 +3178,35 @@ def verify_chart_icon_is_org_controlled(errors):
         must-404 ctrl   brand/zz-probe-not-a-file.svg -> 404 on both
 
     The byte counts agree, so the CDN is serving the committed blob rather than
-    a stale cache entry. Left as is: a decision on whether to fetch in CI, or
-    to self-host, is not made -- but the value is known good today, which is
-    what the old parenthesis was reaching for.
+    a stale cache entry. (HISTORICAL: that is the measurement of the OLD,
+    org-hosted value. The chart no longer points there.)
+
+    DECIDED 2026-12-08 (maintainer decision): SELF-HOST. The icon is now
+    committed at docs/images/icon.svg, a byte-identical copy of the org's
+    brand/logo.svg (5219 B, git blob b96839b98ffafcbd541938a8adce4b1736c0117a),
+    and chart/Chart.yaml points at it under this repository's own raw URL.
+
+    WHY: it converts a disclosed, unenforced limit into an ENFORCED OFFLINE
+    check using machinery that already existed. The self-hosted arm below ("no
+    such file is committed") was dead code against the real value, because the
+    live icon pointed into another repository. It now runs on the real value:
+    deleting or renaming docs/images/icon.svg fails this screen with no network
+    in CI.
+
+    WHAT IT COSTS: this repository's copy can DRIFT from the org's brand art,
+    and nothing compares them. A brand change is now a deliberate PR here.
+
+    WHAT IT STILL DOES NOT COVER: the screen does not FETCH the URL. It proves a
+    file is committed at that path in the checked-out tree, not that
+    raw.githubusercontent.com serves it correctly from `main`. A file committed
+    here but served wrong by the CDN, or committed only on a branch not yet
+    merged, is still uncaught.
+
+    RESIDUAL: the icon URL in a PUBLISHED chart version points at `main`, so
+    moving or deleting the file later breaks the icon of every already-published
+    version. That is now within this repository's control and gated by this
+    screen, which is the improvement -- but it is not nothing. Index entries
+    published before this change keep the org-hosted URL.
     """
     path = "chart/Chart.yaml"
     try:
