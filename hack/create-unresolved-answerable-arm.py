@@ -46,8 +46,10 @@ ARMS
            with a configured bound?
   control  the same kind, create answered 200 (CONTROL_STATUS: a status the document DECLARES, read
            from the document by precheck, never assumed) + a body carrying the identifier, GET then 200.
-           Must show NO marker and NO escalation: it proves the subject's marker came from the
-           ambiguous create and not from the kind.
+           Must be NOT create-incomplete (the -pending annotation is present on every created
+           object; what discriminates is whether it is NEWER than -succeeded) and show NO
+           escalation: it proves the subject's incompleteness came from the ambiguous create
+           and not from the kind.
 
 VERDICT VOCABULARY, four words, never conflated:
   VOID      nothing was measured (configuration did not produce the state, bound not delivered,

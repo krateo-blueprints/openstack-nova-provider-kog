@@ -11,12 +11,22 @@ name: create-unresolved-answerable-arm
 #
 # SUBJECT: create answered 202 + no body. A MEASUREMENT of whether CreateOutcomeUnresolved fires
 # on an answerable kind with a configured bound.  CONTROL: create answered 200 (declared by the document; precheck asserts it) + identifier:
-# no marker, no escalation.
+# NOT create-incomplete (pending is not newer than succeeded) and no escalation. The krateo.io/external-create-pending
+# ANNOTATION IS PRESENT on the control and that is correct: it is the timestamp of the last create attempt
+# (unstructured-runtime worker.go sets it before every create and sets -succeeded after a resolved one;
+# meta.ExternalCreateIncomplete is `pending.After(latest of succeeded/failed/not-requested)`). Until
+# #349 this header and the judge predicted "no marker", which was never true; that, not rdc, is what
+# the 2026-11-30 "control carries the marker" FINDING (run 46448940220, pre-#349 code) recorded.
 #
 # CREDENTIAL-FREE: the token Secret is created by this run as the literal `placeholder`; if one
 # exists and is anything else the run is VOID before a CR is created. No debug input is offered
 # (oasgen 0.26.1 is a hard floor because connector-verbose logged credential headers) and the
 # stand-in logs neither headers nor bodies.
+#
+# FATE (#399): KEPT, DISABLED, GUARDED -- not deleted. See the #399 disposition comment. Do not
+# recreate it as a new workflow and do not re-point it at an invented undeclared 2xx code: that
+# would measure the stand-in, not Nova. A real ambiguous create is a transport failure after the
+# request was sent, which this arm's 202 stand-in does not model.
 #
 # CURRENTLY DISABLED (#399). The premise above needs the create verb NOT to declare 202, and
 # attachVolume declares 200/201/202 since #392 (commit 5fc2bc4), so a dispatch VOIDs at its first
