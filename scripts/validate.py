@@ -3500,12 +3500,23 @@ def verify_boot_index_has_no_lower_bound(errors):
     so this refuses one key under one property rather than banning a keyword.
 
 
-    SOUND for the realistic edits, with measured bypasses (2026-11-29): adding
-    `minimum: 0` or removing `nullable: true` fails, as intended. A quoted key
-    (`"minimum": 0`) or a space before the colon (`minimum : 0`) PASSES, because
-    the key regex is anchored on the bare spelling. A flow-style boot_index
-    (`boot_index: {...}` on one line) fails safe ("no property found"). Only
-    the FIRST `boot_index` block in the file is read; there is one today.
+    RE-MEASURED 2026-12-08 on a clone of 747bd24, each injection into the real
+    chart/assets/server.yaml with the file hashed before and after:
+
+        `minimum: 0`                  rc=1 (bound named)
+        flow-style `boot_index: {..}` rc=1 ("no property found")
+        `nullable: true` removed      rc=1
+        `"nullable": true` (quoted)   rc=1 (fails safe: reads as no nullable)
+        `"minimum": 0` (quoted)       rc=0  <- WAS A BYPASS; closed below
+        `'exclusiveMinimum': 0`       rc=0  <- WAS A BYPASS; closed below
+        `minimum : 0` (space)         rc=0  <- WAS A BYPASS; closed below
+
+    The bypass was EMPTY when measured: no `minimum`/`exclusiveMinimum` key is
+    written quoted or space-separated anywhere under chart/ (0 hits), and
+    server.yaml had one `boot_index:` block header (the screen reads only the
+    first). The key regexes now accept an optional quote and whitespace before
+    the colon, and the controls below plant each spelling, so the closure is
+    asserted rather than assumed.
     """
     import re
 
@@ -3540,9 +3551,9 @@ def verify_boot_index_has_no_lower_bound(errors):
             key = l.strip()
             if key.startswith("#"):
                 continue                   # a comment NAMING minimum is not one
-            if re.match(r"^(exclusiveMinimum|minimum):", key):
+            if re.match(r"^[\"']?(exclusiveMinimum|minimum)[\"']?\s*:", key):
                 has_min = True
-            if re.match(r"^nullable:\s*true\s*$", key):
+            if re.match(r"^[\"']?nullable[\"']?\s*:\s*true\s*$", key):
                 has_null = True
         return (True, has_min, has_null)
 
@@ -3555,6 +3566,15 @@ def verify_boot_index_has_no_lower_bound(errors):
         errors.append("validate.py: the boot_index screen does not see a planted "
                       f"`minimum` (got {judge(planted)!r}); it cannot be trusted")
         return
+    for spelling in ('"minimum": 0', "'exclusiveMinimum': 0", "minimum : 0",
+                     '"exclusiveMinimum" : 0'):
+        spelled = ("        boot_index:\n          type: integer\n          "
+                   + spelling + "\n          nullable: true\n")
+        if judge(spelled) != (True, True, True):
+            errors.append("validate.py: the boot_index screen does not see the "
+                          f"bound spelled `{spelling}` (got {judge(spelled)!r}); "
+                          "a quoted or spaced key is the same key to YAML")
+            return
     if judge(commented) != (True, False, True):
         errors.append("validate.py: the boot_index screen counts a COMMENT naming "
                       f"`minimum` as a bound (got {judge(commented)!r}); a mention "
@@ -5040,13 +5060,25 @@ def verify_chart_helmignore_excludes_ci(errors):
     step does.
 
 
-    SOUND, with one measured bypass (2026-11-29): appending `!ci/` AFTER the two
-    required lines re-includes ci/ in the package and this screen still passes,
-    because it checks that the lines exist, not their net effect. The valid
-    spellings `ci` and `/ci/` are refused (a false positive, so it fails safe).
-    Deleting either required line fails, as intended. The packaging itself is
-    asserted behaviourally by lint.yaml's `helm package` step, which is what
-    would catch `!ci/`; I read that step and did not run it.
+    RE-MEASURED 2026-12-08 on a clone of 747bd24, with the file hashed before
+    and after each injection and `helm package` (v3.19.0) run on a stamped copy:
+
+        baseline                        validate rc=0   package 30 members
+        `.helmignore` line removed      validate rc=1
+        `ci/` line removed              package 31 members, ci/ IN
+        `!ci/` appended                 validate rc=0 (screen silent) -- was a
+                                        bypass; refused below
+                                        `helm package` itself FAILS rc=1,
+                                        "Chart.yaml file is missing"; any `!`
+                                        line does, even `!foo`, so on that
+                                        helm the package step fails loudly
+                                        instead of shipping ci/
+
+    The bypass was EMPTY when measured: chart/.helmignore had 0 negation lines.
+    lint.yaml installs an unpinned helm (azure/setup-helm@v5), so the loud
+    failure above is a property of one helm version, not of this repo; the
+    screen therefore refuses any negation line itself. The valid spellings `ci`
+    and `/ci/` are still refused (a false positive, so it fails safe).
     """
     def problem(text):
         """text: file contents, or None when the file is missing."""
@@ -5054,6 +5086,12 @@ def verify_chart_helmignore_excludes_ci(errors):
             return "chart/.helmignore does not exist"
         lines = {ln.strip() for ln in text.splitlines()
                  if ln.strip() and not ln.strip().startswith("#")}
+        negated = sorted(ln for ln in lines if ln.startswith("!"))
+        if negated:
+            return ("chart/.helmignore carries negation line(s) "
+                    f"{negated}, which can re-include ci/ or .helmignore after "
+                    "the two required entries; this screen reads that the "
+                    "lines exist, not their net effect")
         missing = [e for e in ("ci/", ".helmignore") if e not in lines]
         if missing:
             return "chart/.helmignore does not list " + ", ".join(missing)
@@ -5074,6 +5112,10 @@ def verify_chart_helmignore_excludes_ci(errors):
     if problem(None) is None:
         errors.append("validate.py: the helmignore screen cannot see a "
                       "missing file")
+        return
+    if problem("ci/\n.helmignore\n!ci/\n") is None:
+        errors.append("validate.py: the helmignore screen cannot see a "
+                      "negation line appended after the two required entries")
         return
 
     try:
