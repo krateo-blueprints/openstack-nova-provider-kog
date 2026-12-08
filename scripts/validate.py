@@ -33,6 +33,26 @@ import yaml
 # docs/release.md WAS LISTED HERE AND IS NOT: it is a live runbook, not a record,
 # and un-exempting it changed no screen's result (measured 2026-11-29), so the
 # entry was not load-bearing and only hid future drift in a document readers act on.
+# Docs exempted from the live-correctness screens. An exemption must be LOAD-BEARING:
+# excise each entry and run the real gate, because a dead one reads as "this file needs
+# exempting" and can later mask a real finding. `docs/release.md` was in here and was
+# removed once measured -- it is a live runbook and un-exempting it changed no result.
+#
+# MEASURED PER ENTRY 2026-12-08, by excising each and running scripts/validate.py
+# (baseline clean, restored clean):
+#
+#   docs/medium-article.md                      rc=1  LOAD-BEARING
+#       authentication.bearer is not a generated CRD field (line 188), and the
+#       apiVersion screen flags v1alpha1 Instance at line 298 against v2-1 samples
+#   docs/medium-openstack-compute-operator.md   rc=1  LOAD-BEARING
+#       same apiVersion disagreement (line 147), plus an install from the working
+#       tree at line 119 which helm refuses
+#   docs/log.md                                 rc=0  NOT load-bearing TODAY
+#
+# `docs/log.md` is KEPT deliberately despite that. It is an append-only historical
+# log, so its exemption is forward-looking by design -- unlike release.md, whose
+# content is meant to stay current. Re-measure when any entry's file changes shape;
+# a second entry going rc=0 is a reason to ask whether it still belongs.
 HISTORICAL_DOCS = (
     "docs/medium-article.md",
     "docs/medium-openstack-compute-operator.md",
