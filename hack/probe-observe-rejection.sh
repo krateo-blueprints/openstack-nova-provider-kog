@@ -1868,7 +1868,8 @@ cat <<'NOTE'
     a 401 and the CR will hang on its finalizer, which is this chart's known and
     deliberate behaviour. To clean up, point the chart back at mock-ok first:
 
-      helm upgrade --install nova-probe ./chart -n <ns> --set nova.url=<mock-ok url>
+      helm upgrade --install nova-probe <path of the stamped copy staged above> -n <ns> \
+        --set nova.url=<mock-ok url>
       kubectl -n <ns> delete computeflavor probe-okid probe-noid
       helm uninstall nova-probe -n <ns>
 NOTE

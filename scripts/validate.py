@@ -55,6 +55,7 @@ import yaml
 # a second entry going rc=0 is a reason to ask whether it still belongs.
 HISTORICAL_DOCS = (
     "docs/medium-article.md",
+    "docs/article.html",
     "docs/medium-openstack-compute-operator.md",
     "docs/log.md",
 )
@@ -2615,8 +2616,18 @@ def verify_no_unstampable_install(errors):
     continued lines before matching and matches the target as a TOKEN (`./chart`,
     `chart`, `chart/`, `$PWD/chart`), with arms for both spellings and for the
     correct lines that must not fire (`charts/...`, `-f chart/ci/...`). Still
-    NOT covered: a non-.md file (hack scripts, workflows) -- docs only -- and a
-    command assembled through a variable.
+    NOT covered: a command assembled through a variable (measured 2026-12-08:
+    the only two such sites, hack/probe-401.sh and probe-observe-rejection.sh,
+    pass a STAMPED STAGED copy, which is correct).
+
+    UPDATED 2026-12-08: the selection is no longer .md only. Measured by
+    enumerating every tracked file outside `_docs()` that names `helm install`
+    or `helm upgrade`: two were live defects -- docs/article.html (the HTML
+    render of the historical article, which carried the unstampable command but
+    NOT the reader warning its .md twin has) and a cleanup instruction printed by
+    hack/probe-observe-rejection.sh. The screen now also reads docs/*.html (with
+    `<br>` as a line break), hack/* and .github/workflows/*. Workflows stage a
+    chart at /tmp/stage/chart, which the token rule does not match.
     """
     # THE TARGET IS A TOKEN, NOT A SUBSTRING: `./chart`, `chart/`, `chart`,
     # `$PWD/chart`, quoted or not, followed by a separator. `charts/...`
@@ -2626,20 +2637,57 @@ def verify_no_unstampable_install(errors):
         r"""\bhelm\b[^\n]*\b(?:install|upgrade)\b[^\n]*"""
         r"""(?<![^\s"'=])(?:\./|\$PWD/|\$\{PWD\}/)?chart/?(?=[\s"'\\;|&)]|$)""")
 
+    # In a SCRIPT, `helm` inside a quoted message ("helm could not install the
+    # chart ...") is prose, not a command. Measured 2026-12-08: unanchored, the
+    # pattern fired on two `void "helm could not install the chart"` lines. So
+    # outside .md/.html the command word must start the line or follow a shell
+    # control word (`if`, `!`, `&&`, `||`, `;`, `{`, `(`, `then`, `do`).
+    cmd_script = re.compile(
+        r"""^\s*(?:[$#]\s*)*(?:(?:if|then|do|!|&&|\|\||;|\{|\()\s*)*"""
+        + cmd.pattern)
+
     bad = 'helm upgrade --install nova-kog ./chart -n krateo-system \\'
     # The two spellings that PASSED on 2026-11-29 (measured by injection into
     # README.md): the target on a continuation line, and `chart/` with no dot.
     bad_cont = ["helm upgrade --install nova-kog \\", "  ./chart -n krateo-system"]
     bad_nodot = 'helm install nova chart/ -n krateo-system'
+    bad_html = ('<pre>helm upgrade --install nova-kog ./chart -n krateo-system '
+                '\\<br>  --set a=b</pre>')
+    good_staged = 'helm upgrade --install nova /tmp/stage/chart -n "$NS" \\'
     good_oci = ('helm upgrade --install nova-kog '
                 'oci://ghcr.io/krateo-blueprints/charts/openstack-nova-operator-kog '
                 '--version 0.1.5 \\')
     good_prose = "Installing from a clone instead (`./chart`) needs the placeholder stamped"
     good_inside = 'helm template x oci://r/c --version 1.2.3 -f chart/ci/render-values.yaml'
 
-    def find(lines):
-        return [n for n, text in _logical_lines(lines) if cmd.search(text)]
+    def find(lines, rx=None):
+        rx = rx or cmd
+        return [n for n, text in _logical_lines(lines) if rx.search(text)]
 
+    def read_lines(path):
+        text = open(path, encoding="utf-8").read()
+        if path.endswith(".html"):
+            text = re.sub(r"<br\s*/?>", "\n", text)
+        return text.splitlines()
+
+    if not find(re.sub(r"<br\s*/?>", "\n", bad_html).splitlines()):
+        errors.append("validate.py: the unstampable-install screen does not see "
+                      "an install inside an HTML <pre> (`<br>` line breaks), "
+                      "which docs/article.html carried unseen until 2026-12-08")
+        return
+    if not find(['  helm upgrade --install nova-probe ./chart -n ns'], cmd_script):
+        errors.append("validate.py: the unstampable-install screen does not see "
+                      "an install at the start of a SCRIPT line")
+        return
+    if find(['  void "helm could not install the chart pointing at $1."'],
+            cmd_script):
+        errors.append("validate.py: the unstampable-install screen fires on "
+                      "script PROSE, so it would block a probe's error message")
+        return
+    if find([good_staged]):
+        errors.append("validate.py: the unstampable-install screen fires on a "
+                      "STAGED chart path, so it would block every workflow")
+        return
     if not find([bad]):
         errors.append("validate.py: the unstampable-install screen fails its "
                       "known-BAD assertion; the six commands it was written for "
@@ -2662,16 +2710,21 @@ def verify_no_unstampable_install(errors):
             return
 
     hits = []
-    for path in _docs():
+    selection = (list(_docs())
+                 + sorted(glob.glob("docs/**/*.html", recursive=True))
+                 + sorted(p for p in glob.glob("hack/*") if os.path.isfile(p))
+                 + sorted(glob.glob(".github/workflows/*.y*ml")))
+    for path in selection:
         if path.replace(os.sep, "/") in HISTORICAL_DOCS:
             continue
         try:
-            lines = open(path, encoding="utf-8").read().splitlines()
-        except OSError as e:
+            lines = read_lines(path)
+        except (OSError, UnicodeDecodeError) as e:
             errors.append(f"{path}: unreadable, so it is NOT screened for an "
                           f"unstampable install ({e})")
             continue
-        for n in find(lines):
+        rx = cmd if path.endswith((".md", ".html")) else cmd_script
+        for n in find(lines, rx):
             hits.append(f"{path}:{n}")
     if hits:
         errors.append(
