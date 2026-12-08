@@ -4677,10 +4677,33 @@ def verify_chart_ci_render_values(errors):
     VERDICT UNCLEAR, 2026-11-29, and left unchanged. (a) It passes as soon as ANY
     one file is good: a second `*-values.yaml` with a nonsense url is accepted.
     (b) Its url regex is looser than the chart's own helper: `ftp://x/v2.1/p` and
-    `/v2.1/%%` satisfy it, and whether the helper's `novaUrl` accepts them was
-    NOT measured (a helm render was not run). (c) Nothing in this repository
-    renders the chart with these values; the claim that the org image gate
-    renders `chart/ci/*-values.yaml` is the vendor's and is UNVERIFIED here.
+    `/v2.1/%%` satisfy it.
+
+    ALL THREE OF THOSE ARE NOW MEASURED (2026-12-08). The render that was
+    previously refused succeeds once `CHART_VERSION` is stamped in a scratch copy
+    -- the refusal was helm rejecting the placeholder version
+    (`chart.metadata.version "CHART_VERSION" is invalid`), not anything about the
+    values. On helm v3.19.0:
+
+        helm template nova ./chart -f chart/ci/render-values.yaml
+            rc=0, 245,945 bytes  -- novaUrl ACCEPTS the ci value
+        helm template nova ./chart --set nova.url=https://compute.example.invalid/
+            rc=1  -- REFUSED at templates/configmap-volume-attachment.yaml:10:3
+        helm template nova ./chart            (no url at all)
+            rc=1  -- REFUSED
+
+    So this screen's regex and the helper AGREE in direction: a value matching
+    `/v2.1/<project>` renders, one without it is refused, and the defaults are
+    deliberately invalid exactly as chart/ci/render-values.yaml says.
+
+    NOTHING IN THIS REPOSITORY RENDERS WITH THAT FILE, confirmed: lint.yaml
+    renders with `--set nova.url=...` at lines 272 and 306 and never passes
+    `-f chart/ci/render-values.yaml`. Its only consumer is upstream, and THAT is
+    no longer the vendor's word either -- krateo-platformops/.github
+    chart-images.yaml collects `"$work/$name"/ci/*-values.yaml` into `vals` at
+    lines 588-590 and passes `"${vals[@]}"` to `helm template` at line 597. Read
+    2026-12-08. So editing this file changes the org gate's render and nothing
+    local, which is the opposite of what a reader would assume from its path.
     """
     url_re = re.compile(r"/v2\.1/[^/\s]+")
 
