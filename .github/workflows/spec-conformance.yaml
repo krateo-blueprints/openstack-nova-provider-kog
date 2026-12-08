@@ -51,12 +51,26 @@ jobs:
       - name: Report divergences from upstream (exit 0 on divergence)
         run: python3 -I hack/spec-conformance.py
 
-      # PROTOTYPE (flavor only): chart/assets/flavor.yaml is GENERATED from the same
-      # pinned upstream file by hack/gen-asset-from-upstream.py. The self-test runs
-      # with mutations that must change the output; --check fails if the committed
-      # asset is not byte-for-byte what the generator produces now.
-      - name: Self-test the flavor asset generator
+      # ALL SEVEN assets in chart/assets/ are GENERATED from the same pinned upstream
+      # file by hack/gen-asset-from-upstream.py. The self-test runs with mutations that
+      # must change the output; --check fails if any committed asset is not
+      # byte-for-byte what the generator produces now.
+      #
+      # THE WORDING HERE USED TO SAY "PROTOTYPE (flavor only)" AND THE STEP WAS NAMED
+      # "flavor.yaml is exactly what the generator produces". Both were left over from
+      # when flavor WAS the only generated asset, and both understated the gate by a
+      # factor of seven -- `--check` loops every entry in ASSETS and ignores `--asset`
+      # entirely (gen-asset-from-upstream.py main(): the `if a.check:` branch returns
+      # before `a.asset` is ever read). Measured 2026-12-08: all seven exit 0, with a
+      # negative control -- appending a line to server.yaml makes --check rc=1 naming
+      # server.yaml, even when --asset flavor is passed.
+      #
+      # The understatement was the SAFE direction -- the gate was stronger than its
+      # label -- but it cost a wrongly-filed issue (#428) claiming six assets were
+      # unguarded. A label that understates a gate invites someone to "fix" the gap it
+      # describes, or to build the coverage it already has.
+      - name: Self-test the asset generator (all seven assets)
         run: python3 -I hack/gen-asset-from-upstream.py --self-test
 
-      - name: flavor.yaml is exactly what the generator produces
+      - name: Every asset is exactly what the generator produces (all seven)
         run: python3 -I hack/gen-asset-from-upstream.py --check
