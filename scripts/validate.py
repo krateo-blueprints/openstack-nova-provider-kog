@@ -2692,7 +2692,26 @@ def verify_documented_chart_version(errors):
     rename of the docs silently drops the renamed docs from the sweep (a full
     rename trips `found == 0` loudly, and that is the only reason the partial
     case is the dangerous one). And the newest TAG is not the newest PUBLISHED
-    chart: a tag whose publish failed satisfies this screen. UNVERIFIED here.
+    chart: a tag whose publish failed satisfies this screen.
+
+    THAT LAST LIMIT IS NO LONGER UNVERIFIED -- it happened, and this screen passed
+    throughout (measured 2026-12-07). Tag 0.1.14 was pushed at 11:38Z; the release
+    run 47812150822 FAILED in publish-index/publish on the canon-URL ownership bug,
+    so the chart was absent from the index until a re-publish at ~15:00Z. Inside
+    that window `validate` ran on main by push FOUR times and every one was green:
+
+        47815167666  11:57:28Z    47817369597  12:10:44Z
+        47821296905  12:33:25Z    47830427715  13:25:37Z
+
+    A pass is proof the screen was SATISFIED, not merely that it was quiet: it
+    demands documented `--version` == newest tag, so a mismatch would have failed
+    it. Docs said 0.1.14, the newest tag was 0.1.14, and no such chart was
+    installable. For three and a half hours every document correctly named a
+    version a reader could not install, and nothing here could say so.
+
+    Closing it means asking the registry whether the version resolves, which turns
+    a static screen into a network one. hack/preflight-refs.py already does exactly
+    that, deliberately and anonymously, and is the right home for it.
     """
     tags = []
     try:
