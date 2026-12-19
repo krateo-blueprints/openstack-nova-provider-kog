@@ -98,7 +98,7 @@ jobs:
     #
     # The marker's date is when the float was recorded here, not when the
     # decision was taken -- the decision dates are above.
-    uses: krateo-platformops/.github/.github/workflows/release-notes.yaml@b963a32a7dc993fb2b342f4b5caed765e6ec2fea # 3.8.1
+    uses: krateo-platformops/.github/.github/workflows/release-notes.yaml@16b20aaa0fd47885791fed7c107a044037e0b5c9 # 3.10.6
     # Pinned 2026-12-05. @main meant the code that ran was whatever was on main that day, so this
     # repo's 0.1.9-0.1.13 executed PRE-3.4.0 code and published fallback bodies on GREEN runs: the
     # red gate did not exist yet. 3.8.1 ends the run RED on a fallback. Measured end to end by
