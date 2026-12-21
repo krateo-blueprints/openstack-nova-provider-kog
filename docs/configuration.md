@@ -198,7 +198,7 @@ mechanism, from upstream source, is in
 > re-measured, which is not a verdict that the version is unsafe.
 >
 > **PEER-REPORTED, NOT MEASURED HERE.** From the installer session, measured by
-> them on cluster `krateo-057` on 2026-11-28: the installer pins oasgen-provider
+> them on a test cluster on 2026-11-28: the installer pins oasgen-provider
 > `0.98.0` **and a live cluster runs it**. All three reads are identical from
 > `0.74.0` through `1.0.0` (**since re-measured here for `0.98.0`, `0.99.0`, `1.0.0`, `1.0.1` and `1.1.0`, see
 > the table; the deriver and `types.go` are identical at all of them, and only `1.1.0`'s consumer file differs in size**), so the grant the six apiKey documents depend on **is
