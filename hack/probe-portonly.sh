@@ -453,8 +453,7 @@ fi
 # THE CLUSTER ARM
 # =============================================================================
 # RUNS ON AN EXISTING CLUSTER. It creates no cluster and deletes none: cluster
-# lifecycle belongs to hack/gke-run.sh, which deletes by exact name with
-# verification. A probe that deletes a cluster it did not create is how another
+# lifecycle belongs to whoever created it. A probe that deletes a cluster it did not create is how another
 # session's control plane disappears on a shared project.
 # ---- --dry-run: traverse every line of the cluster arm with no cluster -------
 # WHY THIS EXISTS, AND IT IS NOT HYPOTHETICAL. hack/probe-590-restart.sh died on

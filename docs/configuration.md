@@ -228,7 +228,7 @@ mechanism, from upstream source, is in
 > `<Kind>Configuration`, waits for oasgen to *say* it granted something, and only
 > then asks `can-i` of each controller's ServiceAccount (itself gated on `can-i`
 > being shown able to answer both yes and no). Its cluster run previously
-> happened only through `hack/gke-run.sh`. **The arm is not a new measurement.**
+> happened only through a manual GKE runner, since retired. **The arm is not a new measurement.**
 > It makes that probe dispatchable in CI at any version (inputs `oasgen`,
 > required, and `negative_control`, default `0.54.0`), on a fresh kind cluster per
 > version, and adds the one thing nothing did: a comparison. The subject must read
