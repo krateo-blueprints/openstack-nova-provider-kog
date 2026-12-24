@@ -2501,8 +2501,8 @@ def verify_doc_filenames_exist(errors):
     times. No such workflow existed; the file was `release-tag.yaml`, since
     retired in favour of `release.yaml`. The README named it too, plus
     `ci.yaml`, which has never existed either. Nothing
-    reported any of it: `hack/preflight-refs.py` resolves OCI and image
-    references, not filenames in prose, and never claimed otherwise.
+    reported any of it: the `preflight-refs.yaml` workflow resolves OCI and
+    image references, not filenames in prose, and never claimed otherwise.
 
     The runbook was wrong in a way that would have cost something. It said to
     bump `chart/Chart.yaml`'s `version` before tagging, and described a
@@ -2960,8 +2960,9 @@ def verify_documented_chart_version(errors):
     version a reader could not install, and nothing here could say so.
 
     Closing it means asking the registry whether the version resolves, which turns
-    a static screen into a network one. hack/preflight-refs.py already does exactly
-    that, deliberately and anonymously, and is the right home for it.
+    a static screen into a network one. The `preflight-refs.yaml` workflow (since
+    #444 the organisation's shared reference check) already does exactly that,
+    deliberately and anonymously, and is the right home for it.
     """
     tags = []
     try:

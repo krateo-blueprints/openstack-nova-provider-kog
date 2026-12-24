@@ -21,7 +21,7 @@ candidate finder was crude by design: a silenced failure (output discarded or
 `|| true`), then an outcome-asserting line within four lines. A control confirmed
 it fires on the known bug. It produced 12 hits.
 
-All twelve were correct code on inspection. `hack/gke-run.sh`'s helm installs
+All twelve were correct code on inspection. The GKE runner's (since retired) helm installs
 discard their output but test the exit status with `|| void`;
 `publish-release-assets.sh` falls through to a create whose own outcome is
 checked; the apiKey probe's line is now the fixed version, reporting a measured
