@@ -184,13 +184,22 @@ class H(BaseHTTPRequestHandler):
         # lists, as the proof's leftover scan reads them (Nova's ?name= is a regular expression)
         if method == "GET" and path in ("/servers", "/os-server-groups", "/flavors/detail", "/os-aggregates"):
             q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
-            rx = re.compile(q["name"][0]) if "name" in q else None
+            # Nova reads ?name= as a regular expression. The proof only ever sends "^<literal>" or "^<literal>$",
+            # so exactly that form is supported and the rest is matched literally: no request-supplied pattern
+            # is compiled.
+            rx = None
+            if "name" in q:
+                want = q["name"][0]
+                anchored_end = want.endswith("$")
+                lit = want[1:] if want.startswith("^") else want
+                lit = lit[:-1] if anchored_end else lit
+                rx = (lambda n, lit=lit, end=anchored_end: n == lit if end else n.startswith(lit))
             if path == "/servers":
                 for x in list(S["servers"].values()):
                     if x["status"] == "DELETED" and time.time() - x["t"] > 2:
                         del S["servers"][x["id"]]
                 items = [{"id": x["id"], "name": x["name"], "links": links("servers", x["id"])} for x in S["servers"].values()
-                         if not rx or rx.search(x["name"])]
+                         if not rx or rx(x["name"])]
                 return self._send(200, {"servers": items})
             if path == "/os-server-groups":
                 return self._send(200, {"server_groups": list(S["groups"].values())})
