@@ -1,0 +1,96 @@
+name: nova-proof-standin
+
+# THE REAL-OPENSTACK PROOF SCRIPT, RUN END TO END WITHOUT A CLOUD.
+#
+# hack/nova-proof/run.sh is the script a disposable OpenStack install runs to prove this chart's seven kinds
+# against a real Nova (#375). With BACKEND=standin the same script puts hack/nova-proof/standin.py (a stateful
+# stand-in for Nova at microversion 2.1) behind nova.url, so the CRs, the waits, the checks, the clean-up and the
+# evidence files are exercised exactly as they will be on the real cloud. Only the Nova side differs.
+#
+# The chart under test is the RELEASED one (default 0.1.16, what the real run installs), staged from its tag,
+# and the provider is what the live platform runs (oasgen-provider 1.18.0). Exit 2 (could not measure) fails the
+# job like exit 1, with a VOID line in the verdict, so a broken setup is never read as a pass.
+on:
+  pull_request:
+    paths:
+      - hack/nova-proof/**
+      - .github/workflows/nova-proof-standin.yaml
+  workflow_dispatch:
+    inputs:
+      oasgen:
+        description: "oasgen-provider version (default: what the live platform runs)"
+        required: false
+        default: "1.18.0"
+      chart_ref:
+        description: "the tag whose chart/ is tested (default: what the real run installs)"
+        required: false
+        default: "0.1.16"
+
+permissions:
+  contents: read
+
+env:
+  NS: krateo-system
+  OASGEN_VERSION: ${{ inputs.oasgen || '1.18.0' }}
+  CHART_REF: ${{ inputs.chart_ref || '0.1.16' }}
+
+jobs:
+  standin:
+    runs-on: ubuntu-latest
+    # Cluster and provider setup is ~6 minutes; the script's own time limit is 30 minutes (TIME_LIMIT), so 45
+    # bounds a hang without cutting a healthy run short.
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: azure/setup-helm@v5
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: nova-proof
+          node_image: kindest/node:v1.36.1
+
+      - name: Stage the chart of tag ${{ env.CHART_REF }}, stamped with its version
+        run: |
+          set -euo pipefail
+          git fetch --depth=1 origin "refs/tags/$CHART_REF:refs/tags/$CHART_REF"
+          mkdir -p /tmp/stage
+          git archive "$CHART_REF" chart | tar -x -C /tmp/stage
+          sed -i "s/CHART_VERSION/$CHART_REF/g" /tmp/stage/chart/Chart.yaml
+          if grep -q CHART_VERSION /tmp/stage/chart/Chart.yaml; then echo "::error::stamp failed"; exit 1; fi
+          grep -E '^(name|version):' /tmp/stage/chart/Chart.yaml
+
+      - name: Install oasgen-provider ${{ env.OASGEN_VERSION }}
+        run: |
+          set -euo pipefail
+          helm upgrade --install oasgen-provider-crds \
+            oci://ghcr.io/krateo-platformops/charts/oasgen-provider-crds \
+            --version "$OASGEN_VERSION" -n "$NS" --create-namespace --wait
+          helm upgrade --install oasgen-provider \
+            oci://ghcr.io/krateo-platformops/charts/oasgen-provider \
+            --version "$OASGEN_VERSION" -n "$NS" --wait --timeout 10m
+
+      - name: Run the proof script against the stand-in
+        env:
+          BACKEND: standin
+          CHART: /tmp/stage/chart
+          OUT: /tmp/nova-proof-out
+        run: |
+          set -uo pipefail
+          rc=0; bash hack/nova-proof/run.sh || rc=$?
+          echo "exit $rc"
+          [ -f "$OUT/verdict.txt" ] && cat "$OUT/verdict.txt" >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+
+      - name: What the provider logged, whatever the verdict
+        if: always()
+        run: |
+          kubectl -n "$NS" get restdefinitions -o wide || true
+          kubectl -n "$NS" get pods -o wide || true
+          kubectl -n "$NS" logs deploy/oasgen-provider --tail=200 || true
+
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: nova-proof-standin-${{ env.CHART_REF }}-${{ env.OASGEN_VERSION }}
+          path: /tmp/nova-proof-out
+          if-no-files-found: warn
