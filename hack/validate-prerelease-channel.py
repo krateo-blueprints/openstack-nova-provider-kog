@@ -570,7 +570,17 @@ with tempfile.TemporaryDirectory() as tmp:
             failures.append("4: the table does not notice hack/release-version.sh with %s loosened" % label)
 
 PERMS = "permissions:\n  contents: read\n  packages: write\n"
-CALL = "krateo-platformops/.github/.github/workflows/release-oci.yaml@97f3532705f387c8c7700e5838fb19db0a95ba93 # 3.7.0\n"
+# The mutations below plant changes against the release-oci call AS IT IS PINNED in prerelease.yaml, read from the
+# file rather than written here: a literal pin would break this self-test on every pin bump, and a bump is exactly
+# the change this table must keep checking. Finding no pinned call is itself a failure, never a silent skip.
+_pin = re.search(r"release-oci\.yaml@([0-9a-f]{40}) # (\S+)\n", pre_text)
+if _pin is None:
+    failures.append("4: prerelease.yaml has no release-oci call pinned as <40-hex sha> # <tag>; nothing to plant against")
+    PIN_SHA, PIN_TAG = "0" * 40, "0.0.0"
+else:
+    PIN_SHA, PIN_TAG = _pin.group(1), _pin.group(2)
+PINNED = "release-oci.yaml@%s # %s" % (PIN_SHA, PIN_TAG)
+CALL = "%s@%s # %s\n" % (RELEASE_OCI, PIN_SHA, PIN_TAG)
 DRY = "      dry_run: ${{ inputs.dry_run && 'true' || 'false' }}\n"
 PUBLISH_NEEDS = "  publish:\n    needs: derive\n"
 STAGE_FIRST = "      - name: The commit release-oci packaged is the commit the version names\n"
@@ -590,10 +600,8 @@ MUTATE = [
      "uses: %s@5825f8963e30193120c0460f6c6f31b596bf1ed8 # 1.13.2\n" % PUBLISHER),
     ("the index workflow called directly", "jobs:\n",
      "jobs:\n  index:\n    needs: derive\n    uses: %s@5825f8963e30193120c0460f6c6f31b596bf1ed8 # 1.13.2\n" % PUBLISHER),
-    ("release-oci unpinned", "release-oci.yaml@97f3532705f387c8c7700e5838fb19db0a95ba93 # 3.7.0",
-     "release-oci.yaml@main"),
-    ("release-oci pinned by a tag", "release-oci.yaml@97f3532705f387c8c7700e5838fb19db0a95ba93 # 3.7.0",
-     "release-oci.yaml@3.7.0"),
+    ("release-oci unpinned", PINNED, "release-oci.yaml@main"),
+    ("release-oci pinned by a tag", PINNED, "release-oci.yaml@" + PIN_TAG),
     ("an indexed channel", "      index_channel: none\n", "      index_channel: blueprints\n"),
     ("a secret passed to the call", DRY, DRY + "    secrets:\n      charts_publish_token: ${{ secrets.CHARTS_PUBLISH_TOKEN }}\n"),
     ("secrets: inherit", DRY, DRY + "    secrets: inherit\n"),
