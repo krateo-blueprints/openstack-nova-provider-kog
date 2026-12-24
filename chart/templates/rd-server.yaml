@@ -57,6 +57,12 @@ spec:
       - action: create
         method: POST
         path: /servers
+        # Nova answers POST /servers with 202 Accepted (upstream's prose; its structured
+        # `responses` key says 201, so chart/assets/server.yaml declares both). Declared here
+        # so the controller and the generator both treat 202 as success. From oasgen #805 on
+        # this is UNIONED with the default {200, 201}, so it cannot cost 200 or 201; a
+        # generator older than #805 ignores it and still finds the 201 schema (#393).
+        successCodes: [202]
       - action: get
         method: GET
         path: /servers/{id}
