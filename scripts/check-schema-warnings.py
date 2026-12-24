@@ -244,6 +244,25 @@ EXPECTED = {
 }
 
 
+# SOME ENTRIES APPLY ONLY FROM A VERSION ON. Both smoke arms run this gate: the floor
+# (0.54.1) and the platform (1.18.0). A warning that only a newer generator emits is
+# expected on the platform arm and must not be demanded on the floor arm, where its
+# absence is not news. So an entry listed here is REQUIRED only at or above its version;
+# below it, the warning is still accepted if it appears, but its absence is not STALE.
+# The version is where the warning was MEASURED, not where it first appeared: nothing
+# between 0.98.0 and 1.18.0 was measured with these keys, so nothing earlier is claimed.
+# A version that cannot be read makes these entries undecidable, which is VOID.
+SINCE = {
+    ("nova-aggregate", "[ObserveAddressedByCreatePopulatedStatus]"): (1, 18, 0),
+    ("nova-flavor", "[ObserveAddressedByCreatePopulatedStatus]"): (1, 18, 0),
+    ("nova-server", "[ObserveAddressedByCreatePopulatedStatus]"): (1, 18, 0),
+    ("nova-server-group", "[ObserveAddressedByCreatePopulatedStatus]"): (1, 18, 0),
+    ("nova-server", '"OS-SCH-HNT:scheduler_hints", "os:scheduler_hints" have no destination'): (1, 18, 0),
+}
+for _kind, _key in SINCE:
+    assert _key in EXPECTED.get(_kind, {}), "SINCE names an entry EXPECTED lacks: %s %s" % (_kind, _key)
+
+
 def _version_tuple(v):
     """0.57.0 -> (0,57,0). Returns None if it cannot be parsed, which VOIDs."""
     core = (v or "").strip().lstrip("vV").split("-")[0].split("+")[0]
@@ -333,6 +352,15 @@ def classify(crd, rd_items, oasgen_version=None):
     # Three outcomes over the allowlist, and they do not share an exit code.
     unexpected, cleared, accepted = [], [], 0
     present = {name for name, _ in seen}
+    run_ver = _version_tuple(oasgen_version)
+    gated = sorted((n, k) for (n, k) in SINCE if n in present)
+    if gated and run_ver is None:
+        return VOID, [
+            "VOID: oasgen version {!r} is unknown or unreadable, and {} expected "
+            "warning(s) apply only".format(oasgen_version, len(gated)),
+            "  from a given version on, so it cannot be decided whether their "
+            "absence is news: {}".format(", ".join("%s %s" % g for g in gated)),
+        ]
     for name, warns in seen:
         exp = EXPECTED.get(name, {})
         for w in warns:
@@ -341,6 +369,9 @@ def classify(crd, rd_items, oasgen_version=None):
             else:
                 unexpected.append((name, w))
         for k, why in exp.items():
+            since_v = SINCE.get((name, k))
+            if since_v is not None and run_ver < since_v:
+                continue  # not emitted below its version: absence is not news
             if not any(k in w for w in warns):
                 cleared.append((name, k, why))
 
@@ -441,6 +472,11 @@ def selftest():
     exp_only = _rd("nova-flavor", [EXP_FLAVOR])
     exp_plus = _rd("nova-flavor", [EXP_FLAVOR, "maxLength dropped from a $ref"])
     exp_gone = _rd("nova-flavor", [])
+    EXP_FLAVOR_OBS = ("generation error [ObserveAddressedByCreatePopulatedStatus] at "
+                      "spec.resource.verbsDescription: every observe route of this kind")
+    assert ("nova-flavor", "[ObserveAddressedByCreatePopulatedStatus]") in SINCE, \
+        "the gated fixture names no SINCE entry -- vacuous arm"
+    exp_gated = _rd("nova-flavor", [EXP_FLAVOR, EXP_FLAVOR_OBS])
 
     cases = [
         ("clean corpus",            good_crd, [rendered],            CLEAN, "0.57.0"),
@@ -459,6 +495,12 @@ def selftest():
         ("only expected warnings",  good_crd, [exp_only],            CLEAN, "0.74.0"),
         ("an unexpected warning",   good_crd, [exp_plus],            FOUND, "0.74.0"),
         ("an expected one cleared", good_crd, [exp_gone],            STALE, "0.74.0"),
+        # Version-gated entries (SINCE): required only at or above their version.
+        ("gated absent below since", good_crd, [exp_only],           CLEAN, "0.98.0"),
+        ("gated absent at since",   good_crd, [exp_only],            STALE, "1.18.0"),
+        ("gated present at since",  good_crd, [exp_gated],           CLEAN, "1.18.0"),
+        ("gated present below",     good_crd, [exp_gated],           CLEAN, "0.98.0"),
+        ("gated, no version",       good_crd, [exp_gated],           VOID,  None),
     ]
     bad = 0
     for label, crd, items, want, ver in cases:
