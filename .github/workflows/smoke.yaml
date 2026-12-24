@@ -82,18 +82,19 @@ jobs:
           - arm: floor
             oasgen: "0.54.1"
           - arm: platform
-            # 0.98.0 MIRRORS WHAT THE PLATFORM ACTUALLY RUNS, NOT THE INSTALLER PIN.
-            # The citation used to point at installer component-pins.yaml, and that
-            # was wrong in a way that would have broken this arm's purpose: the pin
-            # moved to 1.11.0 (installer main 75da3f9, #1453, 2026-12-08) while
-            # krateo-057 and krateo-demo both OVERRIDE oasgen in spec.components to
-            # 0.98.0 -- and on 057, 94 of 94 components carry a version override, so
-            # EVERY component resolves from the Installer CR and the pins file
-            # describes a file rather than a deployment. 057 runs
-            # oasgen-provider:0.98.0 with rest-dynamic-controller:0.98.0.
-            # So re-read this against the LIVE Installer CR, never against
-            # component-pins.yaml. Confirmed by installer's session 2026-12-08.
-            oasgen: "0.98.0"
+            # 1.18.0 IS WHAT THE PLATFORM ACTUALLY RUNS. Read by installer's session on the
+            # live platform (cmp.krateo.dev) 2026-12-24 10:16, in three places that agree:
+            # the oasgen-provider and oasgen-provider-crd CompositionDefinitions
+            # (spec.chart.version), the running images (oasgen-provider:1.18.0 and
+            # 60 x rest-dynamic-controller:1.18.0), and the Installer object's components
+            # list, which names the same version as component-pins.yaml (no override).
+            # The 0.98.0 this arm carried until then belonged to an older installation
+            # whose Installer CR overrode every component to 0.98.0; it no longer runs.
+            # So the rule stands: re-read this against the LIVE Installer CR and images,
+            # and use component-pins.yaml only when the two agree. Moved by the repo
+            # owner's decision 2026-12-24, accepting the five 1.18.0 warnings listed in
+            # scripts/check-schema-warnings.py (four of them are #395, still open).
+            oasgen: "1.18.0"
     # The check name RESOLVES to the same string as before on pull_request and
     # push (inputs.oasgen_version is empty there), so the required context and
     # the aggregator are untouched.
