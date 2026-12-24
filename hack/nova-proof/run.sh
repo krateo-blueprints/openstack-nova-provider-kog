@@ -577,7 +577,8 @@ if [ "$ADMIN_KINDS" = own ]; then
       save_nova D8 GET "/os-quota-sets/$PROJECT_ID"
       [ "$(jv "$OUT/D8.nova.json" 'd["body"]["quota_set"]["key_pairs"]')" != 7 ] && ok "D8 ComputeQuota: CR gone, the project's quota is back to its default (key_pairs $(jv "$OUT/D8.nova.json" 'd["body"]["quota_set"]["key_pairs"]'))" \
         || bad "D8 ComputeQuota: CR gone, but key_pairs is still 7"
-    else bad "D8 ComputeQuota: the CR did not delete within its bound"; fi
+    else save_nova D8 GET "/os-quota-sets/$PROJECT_ID"; save_cr D8 "$(R quota)" "$P-quota"
+      bad "D8 ComputeQuota: the CR did not delete within its bound; Nova's quota key_pairs is now $(jv "$OUT/D8.nova.json" 'd["body"]["quota_set"]["key_pairs"]') (7 = not reset). Expected on 0.1.16: #452 (Nova's quota GET is always 200, so the deletion check never sees it gone)"; fi
   fi
 fi
 kill "$WATCHDOG" 2>/dev/null || true
