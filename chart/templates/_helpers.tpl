@@ -87,7 +87,7 @@ Both documented real-world forms carry the suffix (values.yaml names the OVH and
 the in-cluster ClusterIP shapes), so nothing legitimate is rejected.
 */}}
 {{- if not (regexMatch "/v2\\.1/[^/[:space:]]+" $u) -}}
-{{- fail (printf "nova.url must include a /v2.1/<projectId> path and yours does not: %s\n\nA Nova endpoint without the project segment 404s every create, and since\noasgen-provider#818 a 404'd create latches `external-create-pending` on the CR\nand never clears it -- on this chart, which declares no findby, such a CR may\nalso refuse to delete. This is refused at install rather than discovered later.\n\n  OVH         https://compute.<region>.cloud.ovh.net/v2.1/<projectId>\n  in-cluster  http://<nova-api ClusterIP>:8774/v2.1/<projectId>\n\nRead it from your Keystone service catalog, or with ./scripts/get-token.sh --upstream.\nNOTE this check cannot tell a WRONG project id from a right one -- it only\nrejects a missing or malformed path." $u) -}}
+{{- fail (printf "nova.url must include a /v2.1/<projectId> path, and the value given does not.\n\nA Nova endpoint without the project segment 404s every create, and since\noasgen-provider#818 a 404'd create latches `external-create-pending` on the CR\nand never clears it -- on this chart, which declares no findby, such a CR may\nalso refuse to delete. This is refused at install rather than discovered later.\n\n  OVH         https://compute.<region>.cloud.ovh.net/v2.1/<projectId>\n  in-cluster  http://<nova-api ClusterIP>:8774/v2.1/<projectId>\n\nRead it from your Keystone service catalog, or with ./scripts/get-token.sh --upstream.\nNOTE this check cannot tell a WRONG project id from a right one -- it only\nrejects a missing or malformed path.") -}}
 {{- end -}}
 {{- $u -}}
 {{- end -}}
