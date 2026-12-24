@@ -180,7 +180,7 @@ jobs:
   #   dry_run        the literal "true" or "false" from our own boolean, never `auto` (see the header).
   publish:
     needs: derive
-    uses: krateo-platformops/.github/.github/workflows/release-oci.yaml@97f3532705f387c8c7700e5838fb19db0a95ba93 # 3.7.0
+    uses: krateo-platformops/.github/.github/workflows/release-oci.yaml@16b20aaa0fd47885791fed7c107a044037e0b5c9 # 3.10.6
     with:
       ref: ${{ needs.derive.outputs.sha40 }}
       chart_version: ${{ needs.derive.outputs.version }}
