@@ -137,10 +137,28 @@ EXPECTED = {
             "BY DESIGN. The get verb supplies {id} from status.aggregate.id "
             "with a request-direction fieldMapping, so spec.id is not the "
             "author's to set. See the banner in chart/samples/.",
+        # ACCEPTED 2026-12-24 by the repo owner's decision, when the platform arm moved to
+        # 1.18.0 (what the live platform runs). NOT by design: this is #395, still open. The
+        # get verb is addressed by status.aggregate.id, which only the create's response fills, so a create
+        # whose status write fails leaves an object nothing can observe again. Keyed on the
+        # bracketed code (one condition, from oasgen 1.13.0), not on its prose. It clears when
+        # #395 is fixed, and the gate then says so.
+        "[ObserveAddressedByCreatePopulatedStatus]":
+            "KNOWN DEFECT, accepted for the 1.18.0 arm: #395 (create whose status write fails "
+            "is orphaned at the vendor). Observe is addressed by status.aggregate.id.",
     },
     "nova-flavor": {
         'parameter "id" is omitted':
             "BY DESIGN, same mechanism, from status.flavor.id.",
+        # ACCEPTED 2026-12-24 by the repo owner's decision, when the platform arm moved to
+        # 1.18.0 (what the live platform runs). NOT by design: this is #395, still open. The
+        # get verb is addressed by status.flavor.id, which only the create's response fills, so a create
+        # whose status write fails leaves an object nothing can observe again. Keyed on the
+        # bracketed code (one condition, from oasgen 1.13.0), not on its prose. It clears when
+        # #395 is fixed, and the gate then says so.
+        "[ObserveAddressedByCreatePopulatedStatus]":
+            "KNOWN DEFECT, accepted for the 1.18.0 arm: #395 (create whose status write fails "
+            "is orphaned at the vendor). Observe is addressed by status.flavor.id.",
     },
     "nova-keypair": {
         'parameter "name" is omitted':
@@ -167,6 +185,21 @@ EXPECTED = {
     "nova-server": {
         'parameter "id" is omitted':
             "BY DESIGN, same mechanism, from status.server.id.",
+        # ACCEPTED 2026-12-24 by the repo owner's decision, when the platform arm moved to
+        # 1.18.0 (what the live platform runs). NOT by design: this is #395, still open. The
+        # get verb is addressed by status.server.id, which only the create's response fills, so a create
+        # whose status write fails leaves an object nothing can observe again. Keyed on the
+        # bracketed code (one condition, from oasgen 1.13.0), not on its prose. It clears when
+        # #395 is fixed, and the gate then says so.
+        "[ObserveAddressedByCreatePopulatedStatus]":
+            "KNOWN DEFECT, accepted for the 1.18.0 arm: #395 (create whose status write fails "
+            "is orphaned at the vendor). Observe is addressed by status.server.id.",
+        # ACCEPTED 2026-12-24 with the 1.18.0 arm, BY DESIGN: Nova takes scheduler hints only on
+        # POST /servers; PUT /servers/{id} has no such field, so a hint changed after creation
+        # cannot reach Nova by any route. The warning is true and there is nothing to send it
+        # to. Keyed on the two field names, so a THIRD unsendable field is a new warning.
+        '"OS-SCH-HNT:scheduler_hints", "os:scheduler_hints" have no destination':
+            "BY DESIGN: scheduler hints are create-only in Nova (no field on PUT /servers/{id}).",
         # REMOVED by #374 (declare both success codes). The entry that stood here was "no suitable
         # response schema found for action 'create'": Nova answers POST /servers 202, upstream's
         # structured key says 201, and the generator's default {200, 201} could not see a 202-only
@@ -198,6 +231,15 @@ EXPECTED = {
     "nova-server-group": {
         'parameter "id" is omitted':
             "BY DESIGN, same mechanism, from status.server_group.id.",
+        # ACCEPTED 2026-12-24 by the repo owner's decision, when the platform arm moved to
+        # 1.18.0 (what the live platform runs). NOT by design: this is #395, still open. The
+        # get verb is addressed by status.server_group.id, which only the create's response fills, so a create
+        # whose status write fails leaves an object nothing can observe again. Keyed on the
+        # bracketed code (one condition, from oasgen 1.13.0), not on its prose. It clears when
+        # #395 is fixed, and the gate then says so.
+        "[ObserveAddressedByCreatePopulatedStatus]":
+            "KNOWN DEFECT, accepted for the 1.18.0 arm: #395 (create whose status write fails "
+            "is orphaned at the vendor). Observe is addressed by status.server_group.id.",
     },
 }
 
