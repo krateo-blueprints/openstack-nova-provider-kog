@@ -701,10 +701,24 @@ jobs:
           fail=0
           if out=$(try '{"spec":{"volumeAttachment":{"device":"/dev/vdc"}}}'); then echo "  control: a device edit is admitted"
           else echo "::error::VOID: the control (a device edit) was refused, so a refusal below proves nothing: $out"; exit 1; fi
+          # oasgen carries x-kubernetes-validations from the document into the CRD from 1.8.4 on (oasgen #1106,
+          # commit 3612cb9; 1.8.4 is the first release tag containing it). Below that the rule never reaches the
+          # API server, so on such an arm both edits are ADMITTED: that is asserted too, so the documented
+          # boundary stays true in both directions and a change in either is a failure to look at.
+          if python3 -c 'import sys; v=tuple(int(x) for x in sys.argv[1].split("-")[0].split(".")); sys.exit(0 if v >= (1,8,4) else 1)' "$OASGEN_VERSION"; then
+            expect=refused
+          else
+            expect=admitted
+          fi
+          echo "  oasgen $OASGEN_VERSION: both edits are expected to be $expect"
           for patch in '{"spec":{"volumeAttachment":{"volumeId":"33333333-3333-3333-3333-333333333333"}}}' \
                        '{"spec":{"server_id":"44444444-4444-4444-4444-444444444444"}}'; do
-            if out=$(try "$patch"); then echo "::error::admitted, so the controller would create a second attachment: $patch"; fail=1
-            elif echo "$out" | grep -q 'is immutable'; then echo "  refused: $patch"
+            if out=$(try "$patch"); then
+              if [ "$expect" = admitted ]; then echo "  admitted, as documented below oasgen 1.8.4: $patch"
+              else echo "::error::admitted, so the controller would create a second attachment: $patch"; fail=1; fi
+            elif echo "$out" | grep -q 'is immutable'; then
+              if [ "$expect" = refused ]; then echo "  refused: $patch"
+              else echo "::error::refused below oasgen 1.8.4, so the documented boundary is wrong; update docs/configuration.md: $patch"; fail=1; fi
             else echo "::error::refused for another reason than the rule: $out"; fail=1; fi
           done
           kubectl -n krateo-system delete computevolumeattachments.$GROUP smoke-immutable --wait=false

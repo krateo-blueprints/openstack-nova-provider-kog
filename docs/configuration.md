@@ -2033,7 +2033,11 @@ that does not exist; Nova answered 404 and the controller **created**, so a seco
 swap, `PUT .../os-volume_attachments/{volume_id}`, cannot be reached safely from this shape (#391,
 #395), so the asset carries a CEL rule `self == oldSelf` on both fields and the API server refuses the
 edit: `volumeAttachment.volumeId is immutable: attach another volume or server with a new CR`. To move
-a volume, delete this CR (Nova detaches) and create a new one. `device` stays editable, and naming
+a volume, delete this CR (Nova detaches) and create a new one. **The rule needs oasgen-provider 1.8.4 or later**
+(the first release that carries `x-kubernetes-validations` into the CRD, oasgen #1106); the live
+platform runs 1.18.0. On an older provider, down to this chart's floor 0.54.1, the edit is still
+admitted and still attaches a second volume, so there a different volume must be a new CR by
+convention. The smoke asserts both sides of that boundary. `device` stays editable, and naming
 nothing, an edit of it changes nothing in Nova.
 
 ### Fields deliberately absent
