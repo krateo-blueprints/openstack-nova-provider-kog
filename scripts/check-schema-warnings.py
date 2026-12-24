@@ -224,6 +224,8 @@ EXPECTED = {
         #     ignores it -- which READS AS CONFIGURED and is half-working.
         #   * THE REPO OWNER'S DECISION, 2026-11-18, still stands: do NOT move the pin for
         #     this alone. Declare it when the pin next moves for a reason with teeth.
+        # DONE 2026-12-24: declared in chart/templates/rd-server.yaml when the platform arm moved
+        # to 1.18.0 (#393). The notes below are kept as the reasoning for it.
         # IF YOU ARE READING THIS WHILE MOVING THE OASGEN PIN, that is your cue: declare
         # `successCodes: [202]` on the server create verb. Tracked as an issue so this does
         # not depend on anyone reading a comment in a retired gate entry.
