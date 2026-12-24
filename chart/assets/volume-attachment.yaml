@@ -40,6 +40,7 @@
 # 5 SCOPE  upstream declares 209 operations; this asset exposes 4. Other methods on the
 #     same paths, not exposed: GET /servers/{server_id}/os-volume_attachments
 # 8 NOT-WIRED  PUT /servers/{server_id}/os-volume_attachments/{volume_id}: carried but NOT WIRED: rd-volume-attachment.yaml declares create,get,delete and no `update`. The Observe addresses the attachment by spec.volumeAttachment.volumeId, the one field this PUT changes, so an edit makes Observe look for an object that does not exist, Nova answers 404, the controller takes the create path and a SECOND volume is attached instead of swapped (#391). The only safe identifier would be status.volumeAttachment.volumeId, and that fails too: rdc reports a create whose status write failed as success and promises the next observe will repopulate status, but an observe addressing by empty status is refused before the URI is built, and with no findby on any kind here nothing can re-find the object (#395). `device` is separately unappliable: no upstream PUT at 2.1 carries it
+# 9 IMMUTABLE  CEL `self == oldSelf` added BY US on volumeAttachment.volumeId, path parameter server_id: both name the attachment: Observe and delete address it by spec.server_id and spec.volumeAttachment.volumeId. An edit of either made Observe look for an attachment that does not exist, Nova answered 404, and the controller CREATED, attaching a second volume (or the same volume to a second server) while the first stayed attached and billed (#391). Upstream's swap (the PUT, NOT-WIRED above) cannot be reached safely, so a different volume or server is a NEW CR, as the docs say
 # 7 SAFETY-EXCLUDE  declarable request fields deliberately NOT carried (billing/ownership safety, EXCLUDE_FIELDS): 0
 # 6 K8S-DIRECTION  validation keywords stripped from RESPONSE-derived schemas (kept on requests): 6
 #     a request `pattern`/bound/enum constrains what a client may send; in a CRD status it would constrain
@@ -126,6 +127,9 @@ components:
               description: The UUID of the volume to attach.
               format: uuid
               type: string
+              x-kubernetes-validations:
+              - message: 'volumeAttachment.volumeId is immutable: attach another volume or server with a new CR'
+                rule: self == oldSelf
           required:
           - volumeId
           type: object
@@ -237,6 +241,9 @@ paths:
         required: true
         schema:
           type: string
+          x-kubernetes-validations:
+          - message: 'server_id is immutable: attach another volume or server with a new CR'
+            rule: self == oldSelf
       requestBody:
         content:
           application/json:
@@ -299,6 +306,9 @@ paths:
         required: true
         schema:
           type: string
+          x-kubernetes-validations:
+          - message: 'server_id is immutable: attach another volume or server with a new CR'
+            rule: self == oldSelf
       responses:
         '202':
           description: Ok
@@ -338,6 +348,9 @@ paths:
         required: true
         schema:
           type: string
+          x-kubernetes-validations:
+          - message: 'server_id is immutable: attach another volume or server with a new CR'
+            rule: self == oldSelf
       responses:
         '200':
           content:
@@ -378,6 +391,9 @@ paths:
         required: true
         schema:
           type: string
+          x-kubernetes-validations:
+          - message: 'server_id is immutable: attach another volume or server with a new CR'
+            rule: self == oldSelf
       requestBody:
         content:
           application/json:
