@@ -98,7 +98,7 @@ jobs:
     #
     # The marker's date is when the float was recorded here, not when the
     # decision was taken -- the decision dates are above.
-    uses: krateo-platformops/.github/.github/workflows/release-notes.yaml@b963a32a7dc993fb2b342f4b5caed765e6ec2fea # 3.8.1
+    uses: krateo-platformops/.github/.github/workflows/release-notes.yaml@334316a50318859713846f018baece8ce7fb1b8e # 3.11.0
     # Pinned 2026-12-05. @main meant the code that ran was whatever was on main that day, so this
     # repo's 0.1.9-0.1.13 executed PRE-3.4.0 code and published fallback bodies on GREEN runs: the
     # red gate did not exist yet. 3.8.1 ends the run RED on a fallback. Measured end to end by
@@ -113,6 +113,7 @@ jobs:
     # reported success, so three orgs looked identical and only one was working. Named
     # passing reads this org's own secrets, which is what crosses.
     secrets:
+      OVH_AI_ENDPOINTS_TOKEN: ${{ secrets.OVH_AI_ENDPOINTS_TOKEN }}
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
       RELEASE_FEED_TOKEN: ${{ secrets.RELEASE_FEED_TOKEN }}
       SLACK_RELEASE_WEBHOOK: ${{ secrets.SLACK_RELEASE_WEBHOOK }}

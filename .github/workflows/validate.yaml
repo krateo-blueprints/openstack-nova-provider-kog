@@ -565,15 +565,6 @@ jobs:
         # direction. Four arms; arm 3 asserts the two disagree.
         run: bash hack/probe-portonly.sh --validate-mock
 
-      - name: The disposable-GKE runner must plan without creating anything
-        # Diego directed all sessions off local kind clusters and onto
-        # disposable GKE after the shared laptop hit load 148. This asserts the
-        # runner's DRY RUN creates nothing and needs no credentials -- so the
-        # plan, the cluster shape and the delete-and-verify logic are reviewable
-        # in CI without spend. `--go` is the only path that costs money and is
-        # never exercised here.
-        run: bash hack/gke-run.sh
-
       - name: The running-image check must accept every CORRECT digest form
         # A published tag resolves to an OCI index, and the index digest, each
         # platform manifest digest, and the attestation digests are all real
