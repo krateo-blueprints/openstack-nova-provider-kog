@@ -2024,6 +2024,18 @@ with it on, `helm lint` clean in both.
 > `verify_schema_covers_every_values_key` in `scripts/validate.py` now compares
 > the two files in both directions, defaults included.
 
+### `server_id` and `volumeId` cannot be edited: a different volume is a new CR
+
+Both fields name the attachment: `get` and `delete` address it by `spec.server_id` and
+`spec.volumeAttachment.volumeId`. An edit of either used to make the controller look for an attachment
+that does not exist; Nova answered 404 and the controller **created**, so a second volume was attached
+(or the same volume to a second server) while the first stayed attached and billed (#391). Upstream's
+swap, `PUT .../os-volume_attachments/{volume_id}`, cannot be reached safely from this shape (#391,
+#395), so the asset carries a CEL rule `self == oldSelf` on both fields and the API server refuses the
+edit: `volumeAttachment.volumeId is immutable: attach another volume or server with a new CR`. To move
+a volume, delete this CR (Nova detaches) and create a new one. `device` stays editable, and naming
+nothing, an edit of it changes nothing in Nova.
+
 ### Fields deliberately absent
 
 `tag` (microversion 2.49 on this body) and `delete_on_termination` (2.79). This

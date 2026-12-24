@@ -268,6 +268,29 @@ NOT_WIRED = {
          "object (#395). `device` is separately unappliable: no upstream PUT at 2.1 carries it"),
     ],
 }
+# 9 IMMUTABLE: request fields and path parameters that get a CEL `self == oldSelf` rule, so the API server
+# REFUSES an edit instead of the controller acting on it. Upstream has no such keyword (it is a Kubernetes
+# extension), so each entry is a change BY US and says why. Emitted in the header only for assets that have an
+# entry, so every other asset is byte-identical.
+IMMUTABLE = {
+    "volume-attachment": dict(
+        request={("post", "/servers/{server_id}/os-volume_attachments"): ["volumeAttachment.volumeId"]},
+        params=["server_id"],
+        why="both name the attachment: Observe and delete address it by spec.server_id and "
+            "spec.volumeAttachment.volumeId. An edit of either made Observe look for an attachment that does not "
+            "exist, Nova answered 404, and the controller CREATED, attaching a second volume (or the same volume to "
+            "a second server) while the first stayed attached and billed (#391). Upstream's swap (the PUT, NOT-WIRED "
+            "above) cannot be reached safely, so a different volume or server is a NEW CR, as the docs say",
+    ),
+}
+CEL_IMMUTABLE = "self == oldSelf"
+
+
+def _cel_immutable(node, field):
+    node["x-kubernetes-validations"] = [{"rule": CEL_IMMUTABLE,
+                                         "message": "%s is immutable: attach another volume or server with a new CR" % field}]
+
+
 ASSETS = {c["name"]: c for c in (FLAVOR, VOLUME_ATTACHMENT, KEYPAIR, AGGREGATE, SERVER_GROUP, SERVER, QUOTA)}
 
 
@@ -877,6 +900,11 @@ def build(spec, cfg):
         if op["request"]:
             req_pick = pick_variant(schemas, uop["requestBody"], f"{what} request")
             n, s = take_schema(spec, req_pick, rsp_pick, rep, f"{what} request", op["request"], cfg["envelope"], "request")
+            for dotted in IMMUTABLE.get(cfg["name"], {}).get("request", {}).get((op["method"], op["path"]), []):
+                node = s
+                for part in dotted.split("."):
+                    node = node["properties"][part]  # a KeyError here is a stale IMMUTABLE entry: refuse to generate
+                _cel_immutable(node, dotted)
             _put(comp, sides, n, s, "request")
             picks.append((what, "request", req_pick, n))
             entry["requestBody"] = {"required": True, "content": {"application/json": {
@@ -911,6 +939,10 @@ def build(spec, cfg):
                     p = spec["components"]["parameters"][p["$ref"].rsplit("/", 1)[1]]
                 ps.append({k: v for k, v in p.items() if k in ("name", "in", "required", "schema", "description")})
             ps = rename_params(ps, up_path, op["path"], what)
+            for p in ps:
+                if p["name"] in IMMUTABLE.get(cfg["name"], {}).get("params", []):
+                    p["schema"] = copy.deepcopy(p["schema"])  # upstream's dict is shared between operations
+                    _cel_immutable(p["schema"], p["name"])
             if cfg.get("params_at") == "operation":
                 entry["parameters"] = ps
             elif "parameters" not in item:
@@ -1075,6 +1107,10 @@ def render(spec, cfg):
     w(f"#     same paths, not exposed: {', '.join(sc['same_path_unexposed']) or '-'}\n")
     for m_, p_, why in NOT_WIRED.get(cfg["name"], []):
         w(f"# 8 NOT-WIRED  {m_.upper()} {p_}: {why}\n")
+    imm = IMMUTABLE.get(cfg["name"])
+    if imm:
+        fields = [f for v in imm["request"].values() for f in v] + ["path parameter " + x for x in imm["params"]]
+        w(f"# 9 IMMUTABLE  CEL `{CEL_IMMUTABLE}` added BY US on {', '.join(fields)}: {imm['why']}\n")
     w(f"# 7 SAFETY-EXCLUDE  declarable request fields deliberately NOT carried (billing/ownership safety, EXCLUDE_FIELDS): {len(rep.excluded)}\n")
     for wh, pa, why in rep.excluded:
         w(f"#     {wh} {pa}: {why}\n")

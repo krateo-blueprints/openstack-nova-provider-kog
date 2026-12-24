@@ -676,6 +676,41 @@ jobs:
           # author's real nested field would ALSO make the dry-run pass.
           kubectl get crd computekeypairs.$GROUP -o json | python3 -c 'import json,sys; sp=json.load(sys.stdin)["spec"]["versions"][0]["schema"]["openAPIV3Schema"]["properties"]["spec"]; p=sp.get("properties",{}); flat="name" in p; nested="name" in p.get("keypair",{}).get("properties",{}); print(f"  flat spec.name={flat}  nested spec.keypair.name={nested}"); sys.exit(0 if nested else "spec.keypair.name is missing -- the author has nowhere to put the key name")'
 
+      - name: Volume attachment — an edit of volumeId or server_id is refused at admission (#391)
+        if: env.SMOKE_ACTIVE == 'true'
+        run: |
+          set -euo pipefail
+          # Both fields name the attachment (Observe and delete address it by them), so an edit used to make the
+          # controller CREATE a second attachment. The asset now carries `self == oldSelf` on both; this proves
+          # the rule reaches the API server, on each arm. Control: an edit of `device`, which names nothing,
+          # must still be admitted, so a refusal below is the rule and not a CR the API server rejects anyway.
+          crd=computevolumeattachments.$GROUP
+          ver=$(kubectl get crd "$crd" -o json | python3 -c 'import json,sys; print([v["name"] for v in json.load(sys.stdin)["spec"]["versions"] if v.get("served")][0])')
+          cat <<EOF | kubectl -n krateo-system apply -f -
+          apiVersion: $GROUP/$ver
+          kind: ComputeVolumeAttachment
+          metadata: {name: smoke-immutable}
+          spec:
+            configurationRef: {name: nova-config, namespace: krateo-system}
+            server_id: "11111111-1111-1111-1111-111111111111"
+            volumeAttachment:
+              volumeId: "22222222-2222-2222-2222-222222222222"
+              device: /dev/vdb
+          EOF
+          try() { kubectl -n krateo-system patch computevolumeattachments.$GROUP smoke-immutable --type=merge --dry-run=server -p "$1" 2>&1; }
+          fail=0
+          if out=$(try '{"spec":{"volumeAttachment":{"device":"/dev/vdc"}}}'); then echo "  control: a device edit is admitted"
+          else echo "::error::VOID: the control (a device edit) was refused, so a refusal below proves nothing: $out"; exit 1; fi
+          for patch in '{"spec":{"volumeAttachment":{"volumeId":"33333333-3333-3333-3333-333333333333"}}}' \
+                       '{"spec":{"server_id":"44444444-4444-4444-4444-444444444444"}}'; do
+            if out=$(try "$patch"); then echo "::error::admitted, so the controller would create a second attachment: $patch"; fail=1
+            elif echo "$out" | grep -q 'is immutable'; then echo "  refused: $patch"
+            else echo "::error::refused for another reason than the rule: $out"; fail=1; fi
+          done
+          kubectl -n krateo-system delete computevolumeattachments.$GROUP smoke-immutable --wait=false
+          kubectl -n krateo-system patch computevolumeattachments.$GROUP smoke-immutable --type=merge -p '{"metadata":{"finalizers":null}}' >/dev/null 2>&1 || true
+          exit $fail
+
   # ---------------------------------------------------------------------------
   # THE REQUIRED CHECK. Branch protection on `main` requires status contexts
   # named exactly `validate` and `smoke`:
