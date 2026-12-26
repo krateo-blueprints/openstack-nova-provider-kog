@@ -144,7 +144,7 @@ EXPECTED = {
         # bracketed code (one condition, from oasgen 1.13.0), not on its prose. It clears when
         # #395 is fixed, and the gate then says so.
         "[ObserveAddressedByCreatePopulatedStatus]":
-            "KNOWN DEFECT, accepted for the 1.18.0 arm: #395 (create whose status write fails "
+            "KNOWN DEFECT, accepted from oasgen 1.18.0 on: #395 (create whose status write fails "
             "is orphaned at the vendor). Observe is addressed by status.aggregate.id.",
     },
     "nova-flavor": {
@@ -157,7 +157,7 @@ EXPECTED = {
         # bracketed code (one condition, from oasgen 1.13.0), not on its prose. It clears when
         # #395 is fixed, and the gate then says so.
         "[ObserveAddressedByCreatePopulatedStatus]":
-            "KNOWN DEFECT, accepted for the 1.18.0 arm: #395 (create whose status write fails "
+            "KNOWN DEFECT, accepted from oasgen 1.18.0 on: #395 (create whose status write fails "
             "is orphaned at the vendor). Observe is addressed by status.flavor.id.",
     },
     "nova-keypair": {
@@ -192,7 +192,7 @@ EXPECTED = {
         # bracketed code (one condition, from oasgen 1.13.0), not on its prose. It clears when
         # #395 is fixed, and the gate then says so.
         "[ObserveAddressedByCreatePopulatedStatus]":
-            "KNOWN DEFECT, accepted for the 1.18.0 arm: #395 (create whose status write fails "
+            "KNOWN DEFECT, accepted from oasgen 1.18.0 on: #395 (create whose status write fails "
             "is orphaned at the vendor). Observe is addressed by status.server.id.",
         # ACCEPTED 2026-12-24 with the 1.18.0 arm, BY DESIGN: Nova takes scheduler hints only on
         # POST /servers; PUT /servers/{id} has no such field, so a hint changed after creation
@@ -240,19 +240,20 @@ EXPECTED = {
         # bracketed code (one condition, from oasgen 1.13.0), not on its prose. It clears when
         # #395 is fixed, and the gate then says so.
         "[ObserveAddressedByCreatePopulatedStatus]":
-            "KNOWN DEFECT, accepted for the 1.18.0 arm: #395 (create whose status write fails "
+            "KNOWN DEFECT, accepted from oasgen 1.18.0 on: #395 (create whose status write fails "
             "is orphaned at the vendor). Observe is addressed by status.server_group.id.",
     },
 }
 
 
 # SOME ENTRIES APPLY ONLY FROM A VERSION ON. Both smoke arms run this gate: the floor
-# (0.54.1) and the platform (1.18.0). A warning that only a newer generator emits is
+# (0.54.1) and the platform (1.24.0). A warning that only a newer generator emits is
 # expected on the platform arm and must not be demanded on the floor arm, where its
 # absence is not news. So an entry listed here is REQUIRED only at or above its version;
 # below it, the warning is still accepted if it appears, but its absence is not STALE.
 # The version is where the warning was MEASURED, not where it first appeared: nothing
 # between 0.98.0 and 1.18.0 was measured with these keys, so nothing earlier is claimed.
+# 1.24.0 emits the same set (smoke run 51969521777).
 # A version that cannot be read makes these entries undecidable, which is VOID.
 SINCE = {
     ("nova-aggregate", "[ObserveAddressedByCreatePopulatedStatus]"): (1, 18, 0),
