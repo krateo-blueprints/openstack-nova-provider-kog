@@ -356,9 +356,8 @@ Substitute the value you read back:
 > being the right repository. Always probe the hyphenated path CI itself uses.
 >
 > This paragraph cannot name that org, and the reason is the second half of the
-> lesson. `lint-docs` (org-level,
-> `krateo-platformops/.github/.github/workflows/lint-docs.yaml`) bans the
-> old org's name as a literal in any doc, and it **failed this very commit** —
+> lesson. `lint-docs` (the org-level docs lint in the krateo-platformops
+> `.github` repository) bans the old org's name as a literal in any doc, and it **failed this very commit** —
 > a guard cannot distinguish documenting a trap from falling into it, and
 > should not try. So the repository already held a guard against the exact
 > mistake above. It did not help, because it gates committed files and the
