@@ -357,8 +357,8 @@ Substitute the value you read back:
 >
 > This paragraph cannot name that org, and the reason is the second half of the
 > lesson. `lint-docs` (org-level,
-> `krateo-platformops/.github/.github/workflows/lint-docs.yaml@main`) bans the
-> dead org's name as a literal in any doc, and it **failed this very commit** —
+> `krateo-platformops/.github/.github/workflows/lint-docs.yaml`) bans the
+> old org's name as a literal in any doc, and it **failed this very commit** —
 > a guard cannot distinguish documenting a trap from falling into it, and
 > should not try. So the repository already held a guard against the exact
 > mistake above. It did not help, because it gates committed files and the
