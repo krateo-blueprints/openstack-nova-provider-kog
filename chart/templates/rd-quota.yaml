@@ -169,6 +169,14 @@ spec:
       - action: delete
         method: DELETE
         path: /os-quota-sets/{tenant_id}
+        # #452: Nova cannot show a reset quota as gone. DELETE reverts the project to the defaults, and
+        # GET answers 200 for every existing project, so the deletion check read "still present" for
+        # ever and the CR never left Terminating. This states that fact (oasgen-provider #1370/#1410):
+        # a 2xx DELETE releases the finalizer, a failed one still holds it. The get stays, for drift and
+        # update. Allowed only because this kind declares no absence signal (no notFoundBody, no
+        # notFoundCodes, no findby): the CRD refuses the two together. A provider without the field
+        # prunes it, and the delete hangs there as before.
+        absenceNotObservable: true
         requestFieldMapping:
           - inPath: tenant_id
             inCustomResource: spec.tenant_id
