@@ -134,8 +134,7 @@ helm install nova oci://ghcr.io/krateo-blueprints/charts/openstack-nova-operator
 
 > [!IMPORTANT]
 > **Install once per cluster, by one route: the chart or the Composition, not
-> both.** A second installation would create a second RestDefinition for the same
-> group and kind.
+> both.**
 
 > [!NOTE]
 > **Install by OCI reference with an explicit `--version`, as above, and the
