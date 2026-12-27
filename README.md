@@ -132,6 +132,10 @@ helm install nova oci://ghcr.io/krateo-blueprints/charts/openstack-nova-operator
   --set nova.url="$NOVA_URL"
 ```
 
+> [!IMPORTANT]
+> **Install once per cluster, by one route: the chart or the Composition, not
+> both.**
+
 > [!NOTE]
 > **Install by OCI reference with an explicit `--version`, as above, and the
 > portal Marketplace index does not come into it.** The index does serve the
