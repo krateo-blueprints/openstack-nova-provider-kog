@@ -13,8 +13,8 @@ jobs:
   lint-docs:
     # Pinned to a commit, the org default since 2026-11-22 (krateo-platformops/.github CONTRIBUTING.md),
     # by Diego's decision of 2026-12-26, which replaces the earlier @main decisions of 2026-11-07 and
-    # 2026-11-18. The commit is the newest one on main touching lint-docs.yaml.
-    uses: krateo-platformops/.github/.github/workflows/lint-docs.yaml@4f6365245aa95366482bb47ab6b326e4ec387548 # main 2026-12-26
+    # 2026-11-18. Every shared call sits on one release, 3.21.0, since 2026-12-29 (Diego's decision).
+    uses: krateo-platformops/.github/.github/workflows/lint-docs.yaml@085c20922c85d23f6c59aad6912e175ffb62b1e3 # 3.21.0
 
   # 1.4.2 IS TAKEN FOR A REASON, not for being newer: it scans `.sh`, `.mk` and
   # Makefiles, not only workflow files. The openstack-as-a-service session found
