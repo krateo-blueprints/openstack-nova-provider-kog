@@ -1,5 +1,5 @@
-# openstack-nova-operator-kog — LLM doc index (pinned: 0.1.0)
-# One line per file; regenerate the pin on release. Read files at the tag that matches the
+# openstack-nova-operator-kog: LLM doc index. Read the files at the tag you run.
+# One line per file, its path from the repository root.
 # running build: the chart version is CompositionDefinition.spec.chart.version and equals
 # appVersion, and it is the published chart's tag — one tag covers chart, CRDs and these docs.
 docs/index.md: the map — what the blueprint is + links to the whole bundle and the repo layout
