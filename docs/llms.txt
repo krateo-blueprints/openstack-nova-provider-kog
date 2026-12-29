@@ -1,7 +1,7 @@
 # openstack-nova-operator-kog: LLM doc index. Read the files at the tag you run.
-# One line per file, its path from the repository root.
-# running build: the chart version is CompositionDefinition.spec.chart.version and equals
-# appVersion, and it is the published chart's tag — one tag covers chart, CRDs and these docs.
+# One line per file, its path from the repository root. The tag to read is the chart
+# version (CompositionDefinition.spec.chart.version, equal to appVersion), and one tag
+# covers the chart, its CRDs and these docs.
 docs/index.md: the map — what the blueprint is + links to the whole bundle and the repo layout
 docs/overview.md: the KOG packaging, the RestDefinition-per-resource model, the request flow, the native apiKey auth
 docs/usage.md: install the chart or the Composition, fetch a Keystone token, create Nova CRs, refresh the token
