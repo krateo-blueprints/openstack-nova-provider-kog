@@ -2035,7 +2035,7 @@ swap, `PUT .../os-volume_attachments/{volume_id}`, cannot be reached safely from
 edit: `volumeAttachment.volumeId is immutable: attach another volume or server with a new CR`. To move
 a volume, delete this CR (Nova detaches) and create a new one. **The rule needs oasgen-provider 1.8.4 or later**
 (the first release that carries `x-kubernetes-validations` into the CRD, oasgen #1106); updating to
-1.24.0 is recommended. On an older provider, down to this chart's floor 0.54.1, the edit is still
+1.24.2 is recommended. On an older provider, down to this chart's floor 0.54.1, the edit is still
 admitted and still attaches a second volume, so there a different volume must be a new CR by
 convention. The smoke asserts both sides of that boundary. `device` stays editable, and naming
 nothing, an edit of it changes nothing in Nova.

@@ -82,13 +82,13 @@ jobs:
           - arm: floor
             oasgen: "0.54.1"
           - arm: platform
-            # 1.24.0: updating to it is recommended. Measured on 1.24.0 before this arm moved:
-            # smoke run 51969521777 green, the same five schema warnings as on 1.18.0
+            # 1.24.2: updating to it is recommended. Measured on 1.24.2 before this arm moved:
+            # smoke run 52471779027 green, the same five schema warnings as on 1.18.0
             # (scripts/check-schema-warnings.py, four of them #395, still open).
             # The rule stands: this arm tracks what an installer-managed platform runs, so
             # re-read it against the LIVE Installer CR and images, and use component-pins.yaml
             # only when the two agree.
-            oasgen: "1.24.0"
+            oasgen: "1.24.2"
     # The check name RESOLVES to the same string as before on pull_request and
     # push (inputs.oasgen_version is empty there), so the required context and
     # the aggregator are untouched.
