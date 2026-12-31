@@ -32,11 +32,18 @@ requests 2.1), which is also what the chart's generated documents declare:
 Every write is STATEFUL: a later GET (and the list) answers what the PUT set, so the proof's change checks (U*)
 read the same values from the stand-in as from Nova, and every request, PUTs included, is in the request log.
 
+TWO USERS, as the proof's credential split needs: the tokens "stand-in-member" (a controller) and "scan-member" (the
+proof script) are the proof project's MEMBER, every other token its ADMIN. A member gets Nova's 403 for what Nova's
+default policy keeps for admins: flavor create/delete, every aggregate call, quota update/delete. Key pairs belong
+to the user who created them, as in Nova: another user's GET and DELETE answer 404, and a server's key_name is
+looked up among the creating user's key pairs.
+
 Every path may carry the /v2.1 and /v2.1/{project_id} prefixes, as Nova accepts both. A create whose body names
 something that does not exist (flavor, image, port, keypair, server, volume) answers 400 or 404 as Nova does.
 
 Control endpoints (not Nova; never called by a controller, and not logged):
-  GET  /_log             every Nova request so far: [epoch, method, path, body, who] (who: ctl or scan)
+  GET  /_log             every Nova request so far: [epoch, method, path, body, who, user, code] (who: ctl or scan;
+                         user: admin or member; code: the HTTP status answered)
   GET  /_state           the whole state
   POST /_seed            {"flavors": [...], "images": [...], "ports": [...], "volumes": [...]} known objects
   GET  /_port/{id}       {"device_id": ...};  GET /_volume/{id}  {"status": ..., "server": ...}
@@ -54,7 +61,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 LOCK = threading.Lock()
 LOG = []
-USER = "u" + "0" * 31
+USERS = {"admin": "a" + "0" * 31, "member": "m" + "0" * 31}
+MEMBER_TOKENS = ("stand-in-member", "scan-member")
+FORBIDDEN = [("POST", re.compile(r"/flavors")), ("DELETE", re.compile(r"/flavors/[^/]+")),
+             (None, re.compile(r"/os-aggregates(/.*)?")), ("PUT", re.compile(r"/os-quota-sets/[^/]+")),
+             ("DELETE", re.compile(r"/os-quota-sets/[^/]+"))]
+POLICY = {"/flavors": "os-flavor-manage", "/os-aggregates": "os-aggregates", "/os-quota-sets": "os-quota-sets"}
 DEFAULT_QUOTA = {"cores": 20, "fixed_ips": -1, "floating_ips": -1, "injected_file_content_bytes": 10240,
                  "injected_file_path_bytes": 255, "injected_files": 5, "instances": 10, "key_pairs": 100,
                  "metadata_items": 128, "ram": 51200, "security_group_rules": -1, "security_groups": -1,
@@ -102,7 +114,7 @@ def server_view(s):
             addrs.setdefault(S["ports"][p]["net"], []).append({
                 "addr": S["ports"][p]["ip"], "version": 4, "OS-EXT-IPS:type": "fixed",
                 "OS-EXT-IPS-MAC:mac_addr": S["ports"][p]["mac"]})
-    return {"id": s["id"], "name": s["name"], "status": st, "tenant_id": s["project"], "user_id": USER,
+    return {"id": s["id"], "name": s["name"], "status": st, "tenant_id": s["project"], "user_id": USERS[s["user"]],
             "metadata": s["metadata"], "hostId": "h" * 56 if st == "ACTIVE" else "", "image": {"id": s["image"],
             "links": links("images", s["image"])}, "flavor": {"id": s["flavor"], "links": links("flavors", s["flavor"])},
             "created": s["created"], "updated": s["updated"], "addresses": addrs,
@@ -122,6 +134,9 @@ class H(BaseHTTPRequestHandler):
         pass
 
     def _send(self, code, obj=None):
+        if getattr(self, "entry", None) is not None:
+            self.entry.append(code)
+            self.entry = None
         data = b"" if obj is None else json.dumps(obj).encode()
         self.send_response(code)
         if obj is not None:
@@ -144,15 +159,24 @@ class H(BaseHTTPRequestHandler):
         except ValueError:
             return self._err(400, "Malformed request body")
         path = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path)
+        self.entry = None
         with LOCK:
             if path.startswith("/_"):
                 return self._control(method, path, body)
             path = PREFIX.sub("", path) or "/"
-            # who: "scan" for the proof script's own read-backs (it sends the token "scan"), "ctl" for a controller
-            LOG.append([round(time.time(), 3), method, path, raw,
-                        "scan" if self.headers.get("X-Auth-Token") == "scan" else "ctl"])
-            if self.headers.get("X-Auth-Token", "") == "":
+            tok = self.headers.get("X-Auth-Token", "")
+            self.user = "member" if tok in MEMBER_TOKENS else "admin"
+            # who: "scan" for the proof script's own read-backs (its tokens start with "scan"), "ctl" for a controller
+            self.entry = [round(time.time(), 3), method, path, raw, "scan" if tok.startswith("scan") else "ctl", self.user]
+            LOG.append(self.entry)
+            if tok == "":
                 return self._send(401, {"error": {"code": 401, "message": "The request you have made requires authentication."}})
+            if self.user == "member":
+                for m, rx in FORBIDDEN:
+                    if (m is None or m == method) and rx.fullmatch(path):
+                        api = next(v for k, v in POLICY.items() if path.startswith(k))
+                        return self._send(403, {"forbidden": {"code": 403, "message":
+                            "Policy doesn't allow os_compute_api:%s to be performed." % api}})
             return self._route(method, path, body or {})
 
     do_GET = lambda self: self._handle("GET")
@@ -167,6 +191,7 @@ class H(BaseHTTPRequestHandler):
         if path == "/_state":
             dump = {k: (sorted(v) if isinstance(v, set) else v) for k, v in S.items()}
             dump["attachments"] = {"%s/%s" % k: v for k, v in S["attachments"].items()}
+            dump["keypairs"] = {"%s/%s" % k: v for k, v in S["keypairs"].items()}
             return self._send(200, dump)
         if path == "/_seed" and method == "POST":
             for f in body.get("flavors", []):
@@ -223,7 +248,7 @@ class H(BaseHTTPRequestHandler):
                 return self._err(400, "Flavor %s could not be found." % s["flavorRef"])
             if s["imageRef"] not in S["images"]:
                 return self._err(400, "Can not find requested image")
-            if s.get("key_name") and s["key_name"] not in S["keypairs"]:
+            if s.get("key_name") and (self.user, s["key_name"]) not in S["keypairs"]:
                 return self._err(400, "Invalid key_name provided.")
             ports = []
             for nw in s.get("networks") or []:
@@ -236,7 +261,7 @@ class H(BaseHTTPRequestHandler):
             sid = str(uuid.uuid4())
             S["servers"][sid] = {"id": sid, "name": s["name"], "status": "BUILD", "t": time.time(), "project": "p",
                                  "flavor": s["flavorRef"], "image": s["imageRef"], "ports": ports,
-                                 "key_name": s.get("key_name"), "metadata": s.get("metadata") or {},
+                                 "key_name": s.get("key_name"), "metadata": s.get("metadata") or {}, "user": self.user,
                                  "created": now(), "updated": now()}
             for p in ports:
                 S["ports"][p]["device_id"] = sid
@@ -309,7 +334,7 @@ class H(BaseHTTPRequestHandler):
             name = k.get("name")
             if not name:
                 return self._err(400, "Invalid input for field/attribute keypair.")
-            if name in S["keypairs"]:
+            if (self.user, name) in S["keypairs"]:
                 return self._err(409, "Key pair '%s' already exists." % name)
             pub = k.get("public_key")
             out = {}
@@ -319,22 +344,22 @@ class H(BaseHTTPRequestHandler):
             fp = fingerprint(pub)
             if not fp:
                 return self._err(400, "Keypair data is invalid: failed to generate fingerprint")
-            S["keypairs"][name] = {"name": name, "public_key": pub, "fingerprint": fp, "created_at": now(),
-                                   "id": len(S["keypairs"]) + 1}
-            out.update(name=name, public_key=pub, fingerprint=fp, user_id=USER)
+            S["keypairs"][(self.user, name)] = {"name": name, "public_key": pub, "fingerprint": fp, "created_at": now(),
+                                                "id": len(S["keypairs"]) + 1, "user": self.user}
+            out.update(name=name, public_key=pub, fingerprint=fp, user_id=USERS[self.user])
             return self._send(200, {"keypair": out})
         m = re.fullmatch(r"/os-keypairs/([^/]+)", path)
         if m:
-            k = S["keypairs"].get(m.group(1))
+            k = S["keypairs"].get((self.user, m.group(1)))
             if not k:
-                return self._err(404, "Keypair %s not found for user %s" % (m.group(1), USER))
+                return self._err(404, "Keypair %s not found for user %s" % (m.group(1), USERS[self.user]))
             if method == "GET":
                 return self._send(200, {"keypair": {"name": k["name"], "public_key": k["public_key"],
-                                                    "fingerprint": k["fingerprint"], "user_id": USER,
+                                                    "fingerprint": k["fingerprint"], "user_id": USERS[k["user"]],
                                                     "created_at": k["created_at"], "deleted": False,
                                                     "deleted_at": None, "updated_at": None, "id": k["id"]}})
             if method == "DELETE":
-                del S["keypairs"][k["name"]]
+                del S["keypairs"][(k["user"], k["name"])]
                 return self._send(202)
         # server groups
         if path == "/os-server-groups" and method == "POST":

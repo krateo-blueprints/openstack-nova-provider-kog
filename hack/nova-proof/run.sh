@@ -25,10 +25,14 @@
 #   CLI_IMAGE      an openstack-client image (default: the image of an auth-bridge Deployment already in NS)
 #   RESYNC_BOUND   seconds of the no-write window, at least one controller resync (default 420)
 #   TIME_LIMIT     seconds for the whole run, clean-up included (default 1800)
+#   VOLUME_ATTACHMENT  on (default) or skip: for a cloud with no volume backend; no volume is created,
+#                  ComputeVolumeAttachment is not installed, and K4, U4 and D4 are skipped with a NOTE (never a PASS)
 #   SLICE          full (default): all seven kinds; small: ComputeKeypair, ComputeServerGroup and (with ADMIN_KINDS=own)
 #                  ComputeAggregate only, created, changed and deleted, with no server, port or volume, for a short
 #                  first run; the other kinds are not installed
-# CHECKS. K* create and observe, K5 one resync without a write, U* change, D* delete. Every U check reads Nova's
+# CHECKS. K* create and observe (K8 reads the quota before the CR, D8 compares against it; K9 is the member control
+# under TWO CREDENTIALS below), K5 one resync without a write, U* change, D* delete. Right before the first CR, Nova
+# must answer GET /servers with 200 as the admin and as the member, or the run is VOID. Every U check reads Nova's
 # value BEFORE the edit and requires before != after == the CR's new value, so an update that never reached Nova
 # (or an edit that changed nothing) cannot pass; and it requires the object's id unchanged and still exactly one
 # object with the run's prefix, because an Observe keyed on the changed field would CREATE a second one (#391).
@@ -42,6 +46,13 @@
 #                               to the attachment
 # Exit: 0 every check passed, 1 a check failed (or the time limit hit, or the clean-up left something), 2 could
 # not test.
+#
+# TWO CREDENTIALS. The kinds a project member may drive (keypair, server group, server, volume attachment) run
+# with a MEMBER of the proof project (user kogp-<run>-member, role member, password generated in the client pod and
+# never printed, token in Secret kogp-token-member); the admin-only kinds (flavor, aggregate, quota) with the admin
+# token in kogp-token. Nova key pairs belong to a USER, so the key pair is read and removed as the member. K9 is the
+# control that the split is real: one admin-only CR against the MEMBER's Configuration must stay not Ready with
+# Nova's 403, create nothing in Nova, and then delete.
 #
 # SECRETS. BACKEND=openstack only checks that openstack-kog-clouds exists and mounts it into one openstack-client
 # pod, as hack/tag-proof does; inside it a project-scoped clouds.yaml is derived and never printed. This chart's
@@ -67,6 +78,8 @@ OS_INTERFACE=${OS_INTERFACE:-internal}
 RESYNC_BOUND=${RESYNC_BOUND:-420}
 TIME_LIMIT=${TIME_LIMIT:-1800}
 SLICE=${SLICE:-full}
+VOLUME_ATTACHMENT=${VOLUME_ATTACHMENT:-on}
+MEMBER_BLOCKS="keypair server_group server volume_attachment"   # every other block uses the admin token
 HERE=$(cd "$(dirname "$0")" && pwd)
 START=$(date +%s)
 CHECKS_END=$((START + TIME_LIMIT - 300))   # the last 5 minutes are the clean-up's
@@ -80,7 +93,7 @@ STANDIN=kogp-standin
 mkdir -p "$OUT"
 : > "$OUT/verdict.txt"
 
-pass=0; fail=0; PROJECT_ID=""; NET_ID=""; SUBNET_ID=""; PORT_ID=""; VOL_ID=""; CLEANED=""
+pass=0; fail=0; PROJECT_ID=""; MEMBER_ID=""; FLAVOR_ID=""; IMAGE_ID=""; NET_ID=""; SUBNET_ID=""; PORT_ID=""; VOL_ID=""; CLEANED=""
 ok()   { echo "PASS $*" | tee -a "$OUT/verdict.txt"; pass=$((pass+1)); }
 bad()  { echo "FAIL $*" | tee -a "$OUT/verdict.txt"; fail=$((fail+1)); }
 note() { echo "NOTE $*" | tee -a "$OUT/verdict.txt"; }
@@ -105,13 +118,15 @@ except Exception:
 if [ "$BACKEND" = openstack ]; then
   os()  { k exec "$CLI" -- env OS_CLOUD=openstack openstack "$@"; }      # admin, unscoped from the project
   osp() { k exec "$CLI" -- env OS_CLOUD=proof openstack "$@"; }          # admin, scoped to the proof project
+  osm() { k exec "$CLI" -- env OS_CLOUD=member openstack "$@"; }         # the proof project's member
+  # NOVA_AS=member: as the proof project's member (key pairs are per user); default: the admin, scoped to the project
   nova_raw() { k exec "$CLI" -- python3 -c '
 import json, sys, openstack
-c = openstack.connect(cloud="proof")
+c = openstack.connect(cloud=sys.argv[3])
 r = c.compute.request(sys.argv[2], sys.argv[1], microversion="2.1", raise_exc=False)
 try: b = r.json()
 except Exception: b = r.text
-print(json.dumps({"status": r.status_code, "body": b}))' "$1" "$2" 2>/dev/null || echo '{"status": 0, "body": "client error"}'; }
+print(json.dumps({"status": r.status_code, "body": b}))' "$1" "$2" "${NOVA_AS:-proof}" 2>/dev/null || echo '{"status": 0, "body": "client error"}'; }
   port_device() { osp port show "$PORT_ID" -f value -c device_id 2>/dev/null; }
   vol_status()  { osp volume show "$VOL_ID" -f value -c status 2>/dev/null; }
 
@@ -167,15 +182,44 @@ yaml.safe_dump(d, open(p, "w"))
 ' "$PROJECT_ID" "$OS_INTERFACE" || void "could not derive the project-scoped cloud"
     for i in $(seq 1 10); do [ "$(osp token issue -f value -c project_id 2>/dev/null)" = "$PROJECT_ID" ] && break; sleep 3; done
     [ "$(osp token issue -f value -c project_id 2>/dev/null)" = "$PROJECT_ID" ] || void "the project-scoped cloud does not scope to $P"
+    # The member: created, given the role member on the proof project, and written as cloud "member", all inside the
+    # pod. Its password is generated there and never leaves it; the only output is the user id (or an error's class).
+    MEMBER_ID=$(k exec "$CLI" -- python3 -c '
+import secrets, sys, yaml, openstack
+try:
+    p = "/etc/openstack/clouds.yaml"; d = yaml.safe_load(open(p))
+    adm = openstack.connect(cloud="openstack")
+    proj = adm.identity.get_project(sys.argv[1])
+    pw = secrets.token_urlsafe(24)
+    u = adm.identity.create_user(name=sys.argv[2], password=pw, domain_id=proj.domain_id, default_project_id=proj.id,
+                                 description="kog nova proof member, deleted at the end")
+    print(u.id, flush=True)
+    adm.identity.assign_project_role_to_user(proj, u, adm.identity.find_role("member", ignore_missing=False))
+    c = dict(d["clouds"]["proof"]); a = dict(c["auth"])
+    for x in ("username", "user_id", "password", "user_domain_name", "user_domain_id", "project_name",
+              "project_domain_name", "project_domain_id", "token", "application_credential_id",
+              "application_credential_secret"):
+        a.pop(x, None)
+    a.update(username=sys.argv[2], password=pw, user_domain_id=proj.domain_id, project_id=proj.id)
+    c["auth"] = a; c["auth_type"] = "password"; d["clouds"]["member"] = c
+    yaml.safe_dump(d, open(p, "w"))
+except Exception as e:
+    print("ERROR " + type(e).__name__ + " " + str(getattr(e, "status_code", "")), file=sys.stderr); sys.exit(1)
+' "$PROJECT_ID" "$P-member" 2>"$OUT/err.txt" | head -1)
+    [ -n "$MEMBER_ID" ] && [ ! -s "$OUT/err.txt" ] || void "could not create the member user $P-member ($(head -c 200 "$OUT/err.txt"))"
+    for i in $(seq 1 10); do [ "$(osm token issue -f value -c project_id 2>/dev/null)" = "$PROJECT_ID" ] && break; sleep 3; done
+    [ "$(osm token issue -f value -c project_id 2>/dev/null)" = "$PROJECT_ID" ] || void "the member cloud does not scope to $P"
     if [ "$SLICE" = full ]; then         # the network, port and volume are for the server and the attachment only
       osp image show "$IMAGE_ID" -f value -c id >/dev/null 2>&1 || void "image '$IMAGE_NAME' is not visible from the proof project"
       NET_ID=$(osp network create "$P-net" -f value -c id 2>"$OUT/err.txt") || void "could not create the network ($(head -c 300 "$OUT/err.txt"))"
       SUBNET_ID=$(osp subnet create "$P-subnet" --network "$NET_ID" --subnet-range 10.251.0.0/24 -f value -c id 2>"$OUT/err.txt") \
         || void "could not create the subnet ($(head -c 300 "$OUT/err.txt"))"
       PORT_ID=$(osp port create "$P-port" --network "$NET_ID" -f value -c id 2>"$OUT/err.txt") || void "could not create the port ($(head -c 300 "$OUT/err.txt"))"
-      VOL_ID=$(osp volume create "$P-vol" --size 1 -f value -c id 2>"$OUT/err.txt") || void "could not create the volume ($(head -c 300 "$OUT/err.txt"))"
-      for i in $(seq 1 60); do [ "$(vol_status)" = available ] && break; sleep 5; done
-      [ "$(vol_status)" = available ] || void "the volume never became available"
+      if [ "$VOLUME_ATTACHMENT" = on ]; then
+        VOL_ID=$(osp volume create "$P-vol" --size 1 -f value -c id 2>"$OUT/err.txt") || void "could not create the volume ($(head -c 300 "$OUT/err.txt"))"
+        for i in $(seq 1 60); do [ "$(vol_status)" = available ] && break; sleep 5; done
+        [ "$(vol_status)" = available ] || void "the volume never became available"
+      fi
     fi
     # nova.url: the compute endpoint as the controllers will see it, with the /v2.1/<project_id> path the chart requires
     NOVA_URL=$(k exec "$CLI" -- python3 -c '
@@ -195,6 +239,13 @@ sys.exit(0 if (e-datetime.datetime.now(datetime.timezone.utc)).total_seconds() >
       || void "a project token expires at $exp, before the run's time limit ($TIME_LIMIT s)"
     osp token issue -f value -c id 2>/dev/null | k create secret generic kogp-token --from-file=token=/dev/stdin \
       --dry-run=client -o yaml | k apply -f - >/dev/null || void "could not create the token Secret"
+    exp=$(osm token issue -f value -c expires 2>/dev/null)
+    py 'import sys,datetime
+e=datetime.datetime.fromisoformat(sys.argv[1].replace("Z","+00:00"))
+sys.exit(0 if (e-datetime.datetime.now(datetime.timezone.utc)).total_seconds() > int(sys.argv[2]) else 1)' "$exp" "$TIME_LIMIT" \
+      || void "a member token expires at $exp, before the run's time limit ($TIME_LIMIT s)"
+    osm token issue -f value -c id 2>/dev/null | k create secret generic kogp-token-member --from-file=token=/dev/stdin \
+      --dry-run=client -o yaml | k apply -f - >/dev/null || void "could not create the member token Secret"
   }
 
   be_project_scan() {  # name kind id: what remains in Nova and Neutron/Cinder, for the leftover report
@@ -214,21 +265,23 @@ sys.exit(0 if (e-datetime.datetime.now(datetime.timezone.utc)).total_seconds() >
     [ -z "$NET_ID" ] || osp network delete "$NET_ID" >/dev/null 2>&1 || true
     local left; left=$(be_project_scan)
     [ -n "$left" ] || os project delete "$PROJECT_ID" >/dev/null 2>&1 || true
+    [ -z "$MEMBER_ID" ] || os user delete "$MEMBER_ID" >/dev/null 2>&1 || true   # after the member's key pair is gone
   }
   be_project_exists() { [ -n "$PROJECT_ID" ] && os project show "$PROJECT_ID" -f value -c id >/dev/null 2>&1; }
+  be_member_exists()  { [ -n "$MEMBER_ID" ] && os user show "$MEMBER_ID" -f value -c id >/dev/null 2>&1; }
   be_teardown() { k delete pod "$CLI" --ignore-not-found --wait=false >/dev/null 2>&1 || true; }
 
 elif [ "$BACKEND" = standin ]; then
   nova_raw() { k exec "deploy/$STANDIN" -- python3 -c '
 import json, sys, urllib.request, urllib.error
-req = urllib.request.Request("http://127.0.0.1:8774/v2.1/" + sys.argv[3] + sys.argv[2], method=sys.argv[1], headers={"X-Auth-Token": "scan"})
+req = urllib.request.Request("http://127.0.0.1:8774/v2.1/" + sys.argv[3] + sys.argv[2], method=sys.argv[1], headers={"X-Auth-Token": sys.argv[4]})
 try:
     r = urllib.request.urlopen(req); code, raw = r.status, r.read()
 except urllib.error.HTTPError as e:
     code, raw = e.code, e.read()
 try: b = json.loads(raw) if raw else None
 except Exception: b = raw.decode()
-print(json.dumps({"status": code, "body": b}))' "$1" "$2" "$PROJECT_ID" 2>/dev/null || echo '{"status": 0, "body": "client error"}'; }
+print(json.dumps({"status": code, "body": b}))' "$1" "$2" "$PROJECT_ID" "$([ "${NOVA_AS:-}" = member ] && echo scan-member || echo scan)" 2>/dev/null || echo '{"status": 0, "body": "client error"}'; }
   ctl() { k exec "deploy/$STANDIN" -- python3 -c '
 import sys, urllib.request
 d = sys.argv[3].encode() if len(sys.argv) > 3 else None
@@ -277,10 +330,14 @@ EOF
     NOVA_URL=http://$STANDIN.$NS.svc:8774/v2.1/$PROJECT_ID
     k create secret generic kogp-token --from-literal=token=stand-in-token --dry-run=client -o yaml | k apply -f - >/dev/null \
       || void "could not create the token Secret"
+    MEMBER_ID=stand-in-member     # the stand-in reads the member from its token, and answers 403 as Nova's policy does
+    k create secret generic kogp-token-member --from-literal=token=stand-in-member --dry-run=client -o yaml | k apply -f - >/dev/null \
+      || void "could not create the member token Secret"
   }
   be_project_scan() { :; }
   be_project_remove() { :; }
   be_project_exists() { return 1; }
+  be_member_exists()  { return 1; }
   be_teardown() {
     ctl GET /_log > "$OUT/standin-requests.json" 2>/dev/null || true
     k delete deploy/"$STANDIN" svc/"$STANDIN" cm/"$STANDIN" --ignore-not-found >/dev/null 2>&1 || true
@@ -327,7 +384,7 @@ cleanup() {
     for s in $(nova_raw GET "/servers?name=$(q "^$P")" | py 'import json,sys
 d=json.load(sys.stdin); print(" ".join(x["id"] for x in d["body"]["servers"]) if d["status"]==200 else "")'); do
       nova_raw DELETE "/servers/$s" >/dev/null; done
-    nova_raw DELETE "/os-keypairs/$P-key" >/dev/null
+    [ -z "$MEMBER_ID" ] || NOVA_AS=member nova_raw DELETE "/os-keypairs/$P-key" >/dev/null   # the member's key pair
     for path in /os-server-groups /flavors/detail?is_public=None /os-aggregates; do
       nova_raw GET "$path" | py 'import json,sys
 d=json.load(sys.stdin); b=d["body"] if d["status"]==200 else {}
@@ -347,16 +404,17 @@ for line in sys.stdin:
     for k,v in (b.items() if isinstance(b,dict) else []):
         for x in v:
             if str(x.get("name","")).startswith(sys.argv[1]): print("LEFTOVER nova %s %s %s" % (k, x["id"], x["name"]))' "$P" > "$OUT/leftovers.txt"
-    [ "$(nova_code "/os-keypairs/$P-key")" = 404 ] || echo "LEFTOVER nova keypair $P-key" >> "$OUT/leftovers.txt"
+    [ -z "$MEMBER_ID" ] || [ "$(NOVA_AS=member nova_code "/os-keypairs/$P-key")" = 404 ] || echo "LEFTOVER nova keypair $P-key (the member's)" >> "$OUT/leftovers.txt"
   fi
   # 4. the chart, its CRDs (in the proof group only), the Secret
   helm -n "$NS" uninstall "$REL" >/dev/null 2>&1 || true
   kubectl get crd -o name 2>/dev/null | grep -E "\.${GROUP//./\\.}$" | xargs -r kubectl delete --timeout=60s >/dev/null 2>&1 || true
-  k delete secret kogp-token --ignore-not-found >/dev/null 2>&1 || true
+  k delete secret kogp-token kogp-token-member --ignore-not-found >/dev/null 2>&1 || true
   # 5. the project and what is in it
   be_project_remove
   be_project_scan | sed 's/^/LEFTOVER project /' >> "$OUT/leftovers.txt" 2>/dev/null || true
   if be_project_exists; then echo "LEFTOVER project $P ($PROJECT_ID)" >> "$OUT/leftovers.txt"; fi
+  if be_member_exists; then echo "LEFTOVER user $P-member ($MEMBER_ID)" >> "$OUT/leftovers.txt"; fi
   kubectl get crd -o name 2>/dev/null | grep -E "\.${GROUP//./\\.}$" | sed 's/^/LEFTOVER /' >> "$OUT/leftovers.txt" || true
   be_teardown
   if [ -s "$OUT/leftovers.txt" ]; then
@@ -376,10 +434,11 @@ kubectl get crd restdefinitions.ogen.krateo.io >/dev/null 2>&1 || void "oasgen-p
 grep -q 'CHART_VERSION' "$CHART/Chart.yaml" && void "$CHART/Chart.yaml is not stamped (version: CHART_VERSION)"
 case $ADMIN_KINDS in own|skip) ;; *) void "ADMIN_KINDS must be own or skip" ;; esac
 case $SLICE in full|small) ;; *) void "SLICE must be full or small" ;; esac
+case $VOLUME_ATTACHMENT in on|skip) ;; *) void "VOLUME_ATTACHMENT must be on or skip" ;; esac
 grep -E '^(name|version):' "$CHART/Chart.yaml" > "$OUT/chart.txt"
 kubectl get deploy -A -o jsonpath='{range .items[*]}{.spec.template.spec.containers[*].image}{"\n"}{end}' 2>/dev/null \
   | grep -E 'oasgen-provider|rest-dynamic-controller' | sort | uniq -c > "$OUT/oasgen-images.txt" || true
-{ echo "run $P, backend $BACKEND, chart $(tr '\n' ' ' < "$OUT/chart.txt"), admin kinds $ADMIN_KINDS, slice $SLICE"; echo "oasgen images (at start):"; cat "$OUT/oasgen-images.txt"; } >> "$OUT/verdict.txt"
+{ echo "run $P, backend $BACKEND, chart $(tr '\n' ' ' < "$OUT/chart.txt"), admin kinds $ADMIN_KINDS, slice $SLICE, volume attachment $VOLUME_ATTACHMENT"; echo "oasgen images (at start):"; cat "$OUT/oasgen-images.txt"; } >> "$OUT/verdict.txt"
 be_preflight
 
 # The blocks and kinds, read from the chart's values (awk: no YAML library is assumed on the host).
@@ -393,6 +452,7 @@ for b in $BLOCKS; do
   SETS="$SETS --set restdefinitions.$b.resourceGroup=$GROUP"
   if [ "$ADMIN_KINDS" = skip ] && echo " $ADMIN " | grep -q " $b "; then SETS="$SETS --set restdefinitions.$b.enabled=false"
   elif [ "$SLICE" = small ] && ! echo " $SMALL " | grep -q " $b "; then SETS="$SETS --set restdefinitions.$b.enabled=false"
+  elif [ "$VOLUME_ATTACHMENT" = skip ] && [ "$b" = volume_attachment ]; then SETS="$SETS --set restdefinitions.$b.enabled=false"
   else ON="$ON $b"; fi
 done
 on() { echo " $ON " | grep -q " $1 "; }   # is this block installed in this run
@@ -417,27 +477,40 @@ done
 served() { kubectl get crd "$1" -o json | py 'import json,sys; print([v["name"] for v in json.load(sys.stdin)["spec"]["versions"] if v.get("served")][0])'; }
 declare -A V
 for b in $ON; do V[$b]=$(served "${PL[$b]}.$GROUP"); done
-cfgs() { for b in $ON; do printf -- '---\napiVersion: %s/v1alpha1\nkind: %sConfiguration\nmetadata: {name: kogp}\nspec:\n  authentication:\n    apiKey:\n      tokenRef: {name: kogp-token, namespace: %s, key: token}\n      header: X-Auth-Token\n' "$GROUP" "${KIND[$b]}" "$NS"; done; }
+# K9's control kind: an admin-only kind that is installed, driven once through a Configuration with the MEMBER's token
+CTRL=""; if on flavor; then CTRL=flavor; elif on aggregate; then CTRL=aggregate; fi
+cfg1() { printf -- '---\napiVersion: %s/v1alpha1\nkind: %sConfiguration\nmetadata: {name: %s}\nspec:\n  authentication:\n    apiKey:\n      tokenRef: {name: %s, namespace: %s, key: token}\n      header: X-Auth-Token\n' "$GROUP" "${KIND[$1]}" "$2" "$3" "$NS"; }
+# Configuration kogp of each kind: the member's token for the member kinds, the admin's for the rest
+cfgs() { for b in $ON; do
+    if echo " $MEMBER_BLOCKS " | grep -q " $b "; then cfg1 "$b" kogp kogp-token-member; else cfg1 "$b" kogp kogp-token; fi
+  done
+  [ -z "$CTRL" ] || cfg1 "$CTRL" kogp-member kogp-token-member; }
 cfg_ok=""; for i in 1 2 3 4 5 6; do cfgs | k apply -f - >"$OUT/cfg.log" 2>&1 && { cfg_ok=1; break; }; sleep 5; done
 [ -n "$cfg_ok" ] || void "could not create the Configurations ($(head -c 300 "$OUT/cfg.log"))"
-cr() {  # cr <block> <name> <spec yaml, indented two spaces>
-  printf 'apiVersion: %s/%s\nkind: %s\nmetadata: {name: %s, labels: {kogp: "%s"}}\nspec:\n  configurationRef: {name: kogp, namespace: %s}\n%s\n' \
-    "$GROUP" "${V[$1]}" "${KIND[$1]}" "$2" "$RUN" "$NS" "$3" | k apply -f - >"$OUT/apply-$2.log" 2>&1; }
+cr() {  # cr <block> <name> <spec yaml, indented two spaces> [Configuration, default kogp]
+  printf 'apiVersion: %s/%s\nkind: %s\nmetadata: {name: %s, labels: {kogp: "%s"}}\nspec:\n  configurationRef: {name: %s, namespace: %s}\n%s\n' \
+    "$GROUP" "${V[$1]}" "${KIND[$1]}" "$2" "$RUN" "${4:-kogp}" "$NS" "$3" | k apply -f - >"$OUT/apply-$2.log" 2>&1; }
 R() { echo "${PL[$1]}.$GROUP"; }
+del() { k delete "$1" "$2" --wait=false >/dev/null 2>&1; wait_until "${3:-180}" "$2 CR gone" gone "$1" "$2"; }
 
-# ---- K1 keypair: our public key; Nova's fingerprint; no private key anywhere in the CR -----------------------
+# Nova must answer right before the first CR (the controllers send the token straight to nova.url): one GET /servers
+# as the admin and one as the member, each 200, or the run cannot measure anything.
+c1=$(nova_code /servers); c2=$(NOVA_AS=member nova_code /servers)
+[ "$c1" = 200 ] && [ "$c2" = 200 ] || void "Nova does not answer GET /servers right before the first CR (admin $c1, member $c2)"
+
+# ---- K1 keypair (the member's): our public key; Nova's fingerprint; no private key anywhere in the CR ----------
 KD=$(mktemp -d); ssh-keygen -q -t rsa -b 2048 -N '' -C "$P" -f "$KD/k" || void "ssh-keygen failed"
 PUB=$(cat "$KD/k.pub"); FP=$(ssh-keygen -l -E md5 -f "$KD/k.pub" | awk '{print $2}' | sed 's/^MD5://'); rm -rf "$KD"
 cr keypair "$P-key" "  keypair:
     name: $P-key
     public_key: \"$PUB\"" || void "could not create the ComputeKeypair ($(head -c 300 "$OUT/apply-$P-key.log"))"
 if wait_until 180 "ComputeKeypair Ready" ready "$(R keypair)" "$P-key"; then
-  save_cr K1 "$(R keypair)" "$P-key"; save_nova K1 GET "/os-keypairs/$P-key"
+  save_cr K1 "$(R keypair)" "$P-key"; NOVA_AS=member save_nova K1 GET "/os-keypairs/$P-key"
   crfp=$(jv "$OUT/K1.cr.json" 'd["status"]["keypair"]["fingerprint"]'); nfp=$(jv "$OUT/K1.nova.json" 'd["body"]["keypair"]["fingerprint"]')
   if [ "$crfp" = "$FP" ] && [ "$nfp" = "$FP" ] && ! grep -q private_key "$OUT/K1.cr.json"; then
     ok "K1 ComputeKeypair Ready; fingerprint $FP in the CR, in Nova and of our key; no private key in the CR"
   else bad "K1 fingerprints: ours $FP, CR '$crfp', Nova '$nfp'; private_key in the CR: $(grep -c private_key "$OUT/K1.cr.json")"; fi
-else save_cr K1 "$(R keypair)" "$P-key"; save_nova K1 GET "/os-keypairs/$P-key"; bad "K1 ComputeKeypair not Ready (see K1.cr.json)"; fi
+else save_cr K1 "$(R keypair)" "$P-key"; NOVA_AS=member save_nova K1 GET "/os-keypairs/$P-key"; bad "K1 ComputeKeypair not Ready (see K1.cr.json)"; fi
 
 # ---- K2 server group ----------------------------------------------------------------------------------------
 cr server_group "$P-sg" "  server_group:
@@ -482,7 +555,9 @@ else
 fi
 
 # ---- K4 a volume attachment: Nova and Cinder agree -------------------------------------------------------------
-if [ -n "$SID" ]; then
+if ! on volume_attachment; then
+  [ "$VOLUME_ATTACHMENT" = on ] || note "K4, U4 and D4 skipped (VOLUME_ATTACHMENT=skip): ComputeVolumeAttachment is NOT covered by this run"
+elif [ -n "$SID" ]; then
   cr volume_attachment "$P-att" "  server_id: \"$SID\"
   volumeAttachment:
     volumeId: \"$VOL_ID\"" || void "could not create the ComputeVolumeAttachment ($(head -c 300 "$OUT/apply-$P-att.log"))"
@@ -525,17 +600,64 @@ if on aggregate; then
     else bad "K7 aggregate: Nova answered $(jv "$OUT/K7.nova.json" 'd["status"]') $(jv "$OUT/K7.nova.json" 'd["body"]')"; fi
   else save_cr K7 "$(R aggregate)" "$P-ag"; bad "K7 ComputeAggregate not Ready (see K7.cr.json)"; fi
 fi
+QDEF=""                                       # the proof project's key_pairs quota before this run set any
 if on quota; then
+  save_nova K8.before GET "/os-quota-sets/$PROJECT_ID"
+  QDEF=$(jv "$OUT/K8.before.nova.json" 'd["body"]["quota_set"]["key_pairs"]'); QB=$(jv "$OUT/K8.before.nova.json" '[d["body"]["quota_set"]["key_pairs"], d["body"]["quota_set"]["server_groups"]]')
   cr quota "$P-quota" "  tenant_id: \"$PROJECT_ID\"
   quota_set:
     key_pairs: 7
     server_groups: 7" || void "could not create the ComputeQuota ($(head -c 300 "$OUT/apply-$P-quota.log"))"
   if wait_until 180 "ComputeQuota Ready" ready "$(R quota)" "$P-quota"; then
     save_cr K8 "$(R quota)" "$P-quota"; save_nova K8 GET "/os-quota-sets/$PROJECT_ID"
-    if [ "$(jv "$OUT/K8.nova.json" '[d["body"]["quota_set"]["key_pairs"], d["body"]["quota_set"]["server_groups"]]')" = "[7, 7]" ]; then
-      ok "K8 ComputeQuota Ready; Nova's quota for the proof project says key_pairs 7, server_groups 7"
-    else bad "K8 quota: Nova answered $(jv "$OUT/K8.nova.json" 'd["body"]')"; fi
+    # control: the value before the CR was not already [7, 7], so a create that wrote nothing cannot pass
+    if [ "$(jv "$OUT/K8.nova.json" '[d["body"]["quota_set"]["key_pairs"], d["body"]["quota_set"]["server_groups"]]')" = "[7, 7]" ] && [ -n "$QB" ] && [ "$QB" != "[7, 7]" ]; then
+      ok "K8 ComputeQuota Ready; Nova's quota for the proof project went from $QB (before) to key_pairs 7, server_groups 7"
+    else bad "K8 quota: before $QB, Nova answered $(jv "$OUT/K8.nova.json" 'd["body"]')"; fi
   else save_cr K8 "$(R quota)" "$P-quota"; bad "K8 ComputeQuota not Ready (see K8.cr.json)"; fi
+fi
+
+# ---- K9 the member/admin split is real: an admin-only CR through the MEMBER's Configuration is refused ------------
+# Expected: never Ready, Nova's 403 visible on the CR (a condition or an event), nothing created in Nova, and the CR
+# deletes. In BACKEND=standin the request log must also show a controller request of the member answered 403 (for an
+# aggregate already the observe GET is admin-only).
+if [ -n "$CTRL" ]; then
+  if [ "$CTRL" = flavor ]; then MN=$P-fl-member; LIST="/flavors/detail?is_public=None"; LK=flavors
+    MSPEC="  flavor:
+    name: $MN
+    ram: 64
+    vcpus: 1
+    disk: 0
+    os-flavor-access:is_public: false"
+  else MN=$P-ag-member; LIST=/os-aggregates; LK=aggregates; MSPEC="  aggregate:
+    name: $MN"; fi
+  TK9=$(date +%s)
+  cr "$CTRL" "$MN" "$MSPEC" kogp-member || void "could not create the K9 control CR ($(head -c 300 "$OUT/apply-$MN.log"))"
+  # only the CR's condition texts and its events' texts are read (a uid or resourceVersion may contain "403")
+  forb() { { k get "$(R "$CTRL")" "$MN" -o json; echo; k get events --field-selector "involvedObject.name=$MN" -o json; } 2>/dev/null | py 'import json,re,sys
+raw=sys.stdin.read(); dec=json.JSONDecoder(); i=0; txt=[]
+while i < len(raw):
+    raw2=raw[i:].lstrip()
+    if not raw2: break
+    try: d,n=dec.raw_decode(raw2)
+    except Exception: break
+    i=len(raw)-len(raw2)+n
+    for c in d.get("status",{}).get("conditions",[]) or []: txt.append("%s %s" % (c.get("reason",""), c.get("message","")))
+    for e in d.get("items",[]) or []: txt.append("%s %s" % (e.get("reason",""), e.get("message","")))
+sys.exit(0 if re.search(r"\b403\b|forbidden", " ".join(txt), re.I) else 1)'; }
+  wait_until 180 "K9 control shows Nova's 403" forb; seen403=$?
+  save_cr K9 "$(R "$CTRL")" "$MN"; k get events --field-selector "involvedObject.name=$MN" -o json > "$OUT/K9.events.json" 2>/dev/null
+  save_nova K9 GET "$LIST"; rdy=$(cond "$(R "$CTRL")" "$MN" Ready)
+  innova=$(jv "$OUT/K9.nova.json" 'sum(1 for x in d["body"]["'"$LK"'"] if x.get("name")=="'"$MN"'") if d["status"]==200 else -1')
+  log403="n/a"
+  if [ "$BACKEND" = standin ]; then
+    log403=$(ctl GET /_log | py 'import json,sys
+t0=float(sys.argv[1]); print(sum(1 for r in json.load(sys.stdin) if r[0] >= t0 and r[4] == "ctl" and r[5] == "member" and len(r) > 6 and r[6] == 403))' "$TK9")
+  fi
+  if del "$(R "$CTRL")" "$MN" 180; then gonek9=yes; else gonek9=no; fi
+  if [ "$seen403" = 0 ] && [ "$rdy" != True ] && [ "$innova" = 0 ] && [ "$gonek9" = yes ] && { [ "$BACKEND" != standin ] || [ "${log403:-0}" -ge 1 ]; }; then
+    ok "K9 member control: ${KIND[$CTRL]} $MN through the member's Configuration never Ready (Ready '$rdy'), Nova's 403 on the CR, none in Nova, CR deleted (stand-in 403 answers to the member: $log403)"
+  else bad "K9 member control: 403 seen on the CR: $([ "$seen403" = 0 ] && echo yes || echo no), Ready '$rdy', named $MN in Nova: $innova, CR deleted: $gonek9, stand-in 403 answers to the member: $log403"; fi
 fi
 [ "$ADMIN_KINDS" = own ] || note "K6-K8 skipped (ADMIN_KINDS=skip): ComputeFlavor, ComputeAggregate and ComputeQuota are not covered by this run"
 [ "$SLICE" = full ] || note "SLICE=$SLICE: only$ON are installed; the other kinds are not covered by this run"
@@ -584,6 +706,8 @@ fi
 TU0=$(date +%s); UPUTS=""                    # UPUTS: the Nova paths an admitted edit should reach with one PUT each
 edit() { k patch "$1" "$2" --type=merge -p "$3" >"$OUT/$4.patch.log" 2>&1; }   # <resource> <name> <merge patch> <check>
 VM_NEW=$P-vm-renamed; AG_NEW=$P-ag-renamed; QK_NEW=9
+# U2 changes the NAME only: never a host (the only compute host would leave the default zone) and never an
+# availability_zone, either of which would break server creation for the rest of the run and for others.
 if [ -n "$SID" ] && k get "$(R server)" "$P-vm" >/dev/null 2>&1; then
   save_nova U1.before GET "/servers/$SID"; b4=$(jv "$OUT/U1.before.nova.json" 'd["body"]["server"]["name"]')
   if edit "$(R server)" "$P-vm" "{\"spec\":{\"server\":{\"name\":\"$VM_NEW\"}}}" U1; then
@@ -670,7 +794,6 @@ print("ok" if not bad and not att else "bad %s %s" % ({p: puts.get(p, 0) for p i
 fi
 
 # ---- D: deletes in reverse, each "CR gone and Nova object gone" ---------------------------------------------------
-del() { k delete "$1" "$2" --wait=false >/dev/null 2>&1; wait_until "${3:-180}" "$2 CR gone" gone "$1" "$2"; }
 if [ -n "$SID" ] && k get "$(R volume_attachment)" "$P-att" >/dev/null 2>&1; then
   avail() { [ "$(vol_status)" = available ]; }
   if del "$(R volume_attachment)" "$P-att" && wait_until 180 "volume available" avail; then
@@ -694,18 +817,18 @@ d_simple() {  # <check> <block> <name> <nova path>
   else bad "$1 ${KIND[$2]}: the CR did not delete within its bound"; fi
 }
 [ -z "$SG_ID" ] || d_simple D2 server_group "$P-sg" "/os-server-groups/$SG_ID"
-d_simple D1 keypair "$P-key" "/os-keypairs/$P-key"
+NOVA_AS=member d_simple D1 keypair "$P-key" "/os-keypairs/$P-key"
 # D6-D8 address the objects by id (or the project), so a U rename above does not hide them from these checks.
 [ -z "$FL_ID" ] || d_simple D6 flavor "$P-fl" "/flavors/$FL_ID"
 [ -z "$AG_ID" ] || d_simple D7 aggregate "$P-ag" "/os-aggregates/$AG_ID"
 if on quota && k get "$(R quota)" "$P-quota" >/dev/null 2>&1; then
   if del "$(R quota)" "$P-quota"; then
     save_nova D8 GET "/os-quota-sets/$PROJECT_ID"; kp=$(jv "$OUT/D8.nova.json" 'd["body"]["quota_set"]["key_pairs"]')
-    # neither value this run ever set (7 by K8, $QK after U3) may survive the delete
-    [ -n "$kp" ] && [ "$kp" != 7 ] && [ "$kp" != "$QK" ] && ok "D8 ComputeQuota: CR gone, the project's quota is back to its default (key_pairs $kp)" \
-      || bad "D8 ComputeQuota: CR gone, but key_pairs is '$kp', a value this run set (7, then $QK)"
+    # back to what K8 read BEFORE the run set anything, and neither value this run set (7 by K8, $QK after U3)
+    [ -n "$kp" ] && [ "$kp" = "$QDEF" ] && [ "$kp" != 7 ] && [ "$kp" != "$QK" ] && ok "D8 ComputeQuota: CR gone, the project's quota is back to its value before the run (key_pairs $kp)" \
+      || bad "D8 ComputeQuota: CR gone, but key_pairs is '$kp' (before the run: '$QDEF'; this run set 7, then $QK)"
   else save_nova D8 GET "/os-quota-sets/$PROJECT_ID"; save_cr D8 "$(R quota)" "$P-quota"
-    bad "D8 ComputeQuota: the CR did not delete within its bound; Nova's quota key_pairs is now $(jv "$OUT/D8.nova.json" 'd["body"]["quota_set"]["key_pairs"]') ($QK = not reset). Expected until oasgen carries the #1420 repair: #452 (Nova's quota GET is always 200, so the deletion check never sees it gone)"; fi
+    bad "D8 ComputeQuota: the CR did not delete within its bound; Nova's quota key_pairs is now $(jv "$OUT/D8.nova.json" 'd["body"]["quota_set"]["key_pairs"]') (before the run '$QDEF', $QK = not reset). Expected until oasgen carries the #1420 repair: #452 (Nova's quota GET is always 200, so the deletion check never sees it gone)"; fi
 fi
 kill "$WATCHDOG" 2>/dev/null || true
 finish
