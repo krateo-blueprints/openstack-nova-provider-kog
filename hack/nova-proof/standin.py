@@ -9,7 +9,8 @@ requests 2.1), which is also what the chart's generated documents declare:
   POST   /servers                                  202 {"server": {id, links, adminPass, OS-DCF:diskConfig, security_groups}}
   GET    /servers?name=<regex>, /os-server-groups, /flavors/detail, /os-aggregates   200 lists (the leftover scan)
   GET    /servers/{id}                             200 {"server": {...}} (BUILD for ~3s, then ACTIVE) | 404
-  PUT    /servers/{id}                             200 {"server": {...}}           (name, accessIPv4/6 only)
+  PUT    /servers/{id}                             200 {"server": {...}}           (name, accessIPv4/6, OS-DCF:diskConfig
+                                                   only; any other key 400s, as Nova's additionalProperties: false)
   DELETE /servers/{id}                             204, then 404 after ~2s
   POST   /os-keypairs                              200 {"keypair": {name, public_key, fingerprint, user_id}} (+private_key
                                                    when Nova generated the key)
@@ -18,12 +19,18 @@ requests 2.1), which is also what the chart's generated documents declare:
   POST   /os-server-groups                         200 {"server_group": {id, name, policies, members, metadata}}
   GET    /os-server-groups/{id}                    200 | 404;  DELETE 204
   POST   /servers/{sid}/os-volume_attachments      200 {"volumeAttachment": {id, serverId, volumeId, device}}
+  GET    /servers/{sid}/os-volume_attachments      200 {"volumeAttachments": [...]}
   GET    /servers/{sid}/os-volume_attachments/{v}  200 | 404;  DELETE 202 (the volume is "available" ~2s later)
   POST   /flavors                                  200 {"flavor": {...}};  GET /flavors/{id} 200 | 404;  DELETE 202
   POST   /os-aggregates                            200 {"aggregate": {...}} (no hosts/metadata in the POST answer)
-  GET    /os-aggregates/{id}                       200 (with hosts, metadata) | 404;  PUT 200;  DELETE 200
+  GET    /os-aggregates/{id}                       200 (with hosts, metadata) | 404;  DELETE 200
+  PUT    /os-aggregates/{id}                       200 {"aggregate": {...}} (name, availability_zone; another
+                                                   aggregate's name 409s; updated_at moves)
   PUT    /os-quota-sets/{tenant_id}                200 {"quota_set": {...}} (no id);  GET 200 {"quota_set": {id, ...}}
                                                    (a project never set answers the defaults);  DELETE 202 (defaults)
+
+Every write is STATEFUL: a later GET (and the list) answers what the PUT set, so the proof's change checks (U*)
+read the same values from the stand-in as from Nova, and every request, PUTs included, is in the request log.
 
 Every path may carry the /v2.1 and /v2.1/{project_id} prefixes, as Nova accepts both. A create whose body names
 something that does not exist (flavor, image, port, keypair, server, volume) answers 400 or 404 as Nova does.
@@ -98,8 +105,9 @@ def server_view(s):
     return {"id": s["id"], "name": s["name"], "status": st, "tenant_id": s["project"], "user_id": USER,
             "metadata": s["metadata"], "hostId": "h" * 56 if st == "ACTIVE" else "", "image": {"id": s["image"],
             "links": links("images", s["image"])}, "flavor": {"id": s["flavor"], "links": links("flavors", s["flavor"])},
-            "created": s["created"], "updated": s["updated"], "addresses": addrs, "accessIPv4": "", "accessIPv6": "",
-            "links": links("servers", s["id"]), "OS-DCF:diskConfig": "MANUAL", "progress": 0 if st == "BUILD" else 100,
+            "created": s["created"], "updated": s["updated"], "addresses": addrs,
+            "accessIPv4": s.get("accessIPv4", ""), "accessIPv6": s.get("accessIPv6", ""),
+            "links": links("servers", s["id"]), "OS-DCF:diskConfig": s.get("diskConfig", "MANUAL"), "progress": 0 if st == "BUILD" else 100,
             "OS-EXT-AZ:availability_zone": "nova", "config_drive": "", "key_name": s["key_name"],
             "OS-EXT-STS:task_state": "spawning" if st == "BUILD" else None, "OS-EXT-STS:vm_state":
             "building" if st == "BUILD" else "active", "OS-EXT-STS:power_state": 0 if st == "BUILD" else 1,
@@ -249,8 +257,10 @@ class H(BaseHTTPRequestHandler):
                 bad = set(u) - {"name", "accessIPv4", "accessIPv6", "OS-DCF:diskConfig"}
                 if bad:
                     return self._err(400, "Additional properties are not allowed (%s were unexpected)" % ", ".join(sorted(bad)))
-                if "name" in u:
-                    s["name"] = u["name"]
+                for key, field in (("name", "name"), ("accessIPv4", "accessIPv4"), ("accessIPv6", "accessIPv6"),
+                                   ("OS-DCF:diskConfig", "diskConfig")):
+                    if key in u:
+                        s[field] = u[key]
                 s["updated"] = now()
                 return self._send(200, {"server": server_view(s)})
             if method == "DELETE":
@@ -268,6 +278,8 @@ class H(BaseHTTPRequestHandler):
             sid, vid = m.group(1), m.group(2)
             if sid not in S["servers"] or S["servers"][sid]["status"] == "DELETED":
                 return self._err(404, "Instance %s could not be found." % sid)
+            if vid is None and method == "GET":
+                return self._send(200, {"volumeAttachments": [a for (x, _), a in S["attachments"].items() if x == sid]})
             if vid is None and method == "POST":
                 a = b.get("volumeAttachment") or {}
                 v = a.get("volumeId")
@@ -391,6 +403,11 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, {"aggregate": a})
             if method == "PUT":
                 u = b.get("aggregate") or {}
+                bad = set(u) - {"name", "availability_zone"}
+                if bad:
+                    return self._err(400, "Additional properties are not allowed (%s were unexpected)" % ", ".join(sorted(bad)))
+                if "name" in u and any(x["name"] == u["name"] and x is not a for x in S["aggregates"].values()):
+                    return self._err(409, "Aggregate %s already exists." % u["name"])
                 for key in ("name", "availability_zone"):
                     if key in u:
                         a[key] = u[key]

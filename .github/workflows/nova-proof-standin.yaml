@@ -7,8 +7,8 @@ name: nova-proof-standin
 # stand-in for Nova at microversion 2.1) behind nova.url, so the CRs, the waits, the checks, the clean-up and the
 # evidence files are exercised exactly as they will be on the real cloud. Only the Nova side differs.
 #
-# The chart under test is the RELEASED one (default 0.1.16, what the real run installs), staged from its tag,
-# and the provider is what the live platform runs (oasgen-provider 1.18.0). Exit 2 (could not measure) fails the
+# The chart under test is this commit's chart/ by default (or a released tag, chart_ref), and the provider is what
+# the live platform runs (oasgen-provider 1.24.2). Exit 2 (could not measure) fails the
 # job like exit 1, with a VOID line in the verdict, so a broken setup is never read as a pass.
 on:
   pull_request:
@@ -20,19 +20,24 @@ on:
       oasgen:
         description: "oasgen-provider version (default: what the live platform runs)"
         required: false
-        default: "1.18.0"
+        default: "1.24.2"
       chart_ref:
-        description: "the tag whose chart/ is tested (default: what the real run installs)"
+        description: "a tag whose chart/ is tested (default: empty, this commit's chart/)"
         required: false
-        default: "0.1.16"
+        default: ""
+      slice:
+        description: "full (all seven kinds) or small (keypair, server group, aggregate)"
+        required: false
+        default: "full"
 
 permissions:
   contents: read
 
 env:
   NS: krateo-system
-  OASGEN_VERSION: ${{ inputs.oasgen || '1.18.0' }}
-  CHART_REF: ${{ inputs.chart_ref || '0.1.16' }}
+  OASGEN_VERSION: ${{ inputs.oasgen || '1.24.2' }}
+  CHART_REF: ${{ inputs.chart_ref || '' }}
+  SLICE: ${{ inputs.slice || 'full' }}
 
 jobs:
   standin:
@@ -48,13 +53,17 @@ jobs:
           cluster_name: nova-proof
           node_image: kindest/node:v1.36.1
 
-      - name: Stage the chart of tag ${{ env.CHART_REF }}, stamped with its version
+      - name: Stage the chart (${{ env.CHART_REF || 'this commit' }}), stamped with a version
         run: |
           set -euo pipefail
-          git fetch --depth=1 origin "refs/tags/$CHART_REF:refs/tags/$CHART_REF"
           mkdir -p /tmp/stage
-          git archive "$CHART_REF" chart | tar -x -C /tmp/stage
-          sed -i "s/CHART_VERSION/$CHART_REF/g" /tmp/stage/chart/Chart.yaml
+          if [ -n "$CHART_REF" ]; then
+            git fetch --depth=1 origin "refs/tags/$CHART_REF:refs/tags/$CHART_REF"
+            git archive "$CHART_REF" chart | tar -x -C /tmp/stage; stamp=$CHART_REF
+          else
+            cp -R chart /tmp/stage/chart; stamp=0.0.0-standin
+          fi
+          sed -i "s/CHART_VERSION/$stamp/g" /tmp/stage/chart/Chart.yaml
           if grep -q CHART_VERSION /tmp/stage/chart/Chart.yaml; then echo "::error::stamp failed"; exit 1; fi
           grep -E '^(name|version):' /tmp/stage/chart/Chart.yaml
 
@@ -91,6 +100,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: nova-proof-standin-${{ env.CHART_REF }}-${{ env.OASGEN_VERSION }}
+          name: nova-proof-standin-${{ env.CHART_REF || 'head' }}-${{ env.SLICE }}-${{ env.OASGEN_VERSION }}
           path: /tmp/nova-proof-out
           if-no-files-found: warn

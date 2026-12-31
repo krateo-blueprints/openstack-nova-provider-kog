@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PROOF ON A REAL OPENSTACK: this chart's seven kinds create, observe and delete real Nova objects (#375).
+# PROOF ON A REAL OPENSTACK: this chart's seven kinds create, observe, change and delete real Nova objects (#375).
 #
 # Written for a disposable krateo-openstack-blueprint install with kogCredentials.enabled, run by its owner after
 # their own checks. It creates its own project, network, port and volume, installs THIS chart as its own release
@@ -25,6 +25,21 @@
 #   CLI_IMAGE      an openstack-client image (default: the image of an auth-bridge Deployment already in NS)
 #   RESYNC_BOUND   seconds of the no-write window, at least one controller resync (default 420)
 #   TIME_LIMIT     seconds for the whole run, clean-up included (default 1800)
+#   SLICE          full (default): all seven kinds; small: ComputeKeypair, ComputeServerGroup and (with ADMIN_KINDS=own)
+#                  ComputeAggregate only, created, changed and deleted, with no server, port or volume, for a short
+#                  first run; the other kinds are not installed
+# CHECKS. K* create and observe, K5 one resync without a write, U* change, D* delete. Every U check reads Nova's
+# value BEFORE the edit and requires before != after == the CR's new value, so an update that never reached Nova
+# (or an edit that changed nothing) cannot pass; and it requires the object's id unchanged and still exactly one
+# object with the run's prefix, because an Observe keyed on the changed field would CREATE a second one (#391).
+#   U1 Instance                 spec.server.name renamed (PUT /servers/{id})
+#   U2 ComputeAggregate         spec.aggregate.name renamed (PUT /os-aggregates/{id})
+#   U3 ComputeQuota             key_pairs and server_groups 7 -> 9 (PUT /os-quota-sets/{tenant_id})
+#   U4 ComputeVolumeAttachment  an edit of volumeId or server_id is REFUSED at admission (CEL self == oldSelf,
+#                               #453), the CR is unchanged and Nova still has exactly the one attachment;
+#                               control: an edit of device (which names nothing) is admitted (server-side dry run)
+#   Us (stand-in only)          the request log has exactly one controller PUT per renamed object and no write
+#                               to the attachment
 # Exit: 0 every check passed, 1 a check failed (or the time limit hit, or the clean-up left something), 2 could
 # not test.
 #
@@ -51,6 +66,7 @@ IMAGE_NAME=${IMAGE_NAME:-Cirros 0.6.2 64-bit}
 OS_INTERFACE=${OS_INTERFACE:-internal}
 RESYNC_BOUND=${RESYNC_BOUND:-420}
 TIME_LIMIT=${TIME_LIMIT:-1800}
+SLICE=${SLICE:-full}
 HERE=$(cd "$(dirname "$0")" && pwd)
 START=$(date +%s)
 CHECKS_END=$((START + TIME_LIMIT - 300))   # the last 5 minutes are the clean-up's
@@ -125,6 +141,7 @@ EOF
     k wait --for=condition=Ready "pod/$CLI" --timeout=300s >/dev/null 2>&1 || void "the client pod did not become ready"
     k exec "$CLI" -- cp /etc/openstack-admin/clouds.yaml /etc/openstack/clouds.yaml || void "the Secret has no clouds.yaml key"
     os token issue -f value -c expires >/dev/null 2>&1 || void "the admin cloud 'openstack' cannot get a token"
+    [ "$SLICE" = full ] || return 0      # the flavor and the image are for the server only
     FLAVOR_ID=$(os flavor show "$FLAVOR_NAME" -f value -c id 2>/dev/null) || FLAVOR_ID=""
     [ -n "$FLAVOR_ID" ] || void "flavor $FLAVOR_NAME does not exist"
     [ "$(os flavor show "$FLAVOR_ID" -f value -c os-flavor-access:is_public 2>/dev/null)" = True ] || void "flavor $FLAVOR_NAME is not public"
@@ -150,14 +167,16 @@ yaml.safe_dump(d, open(p, "w"))
 ' "$PROJECT_ID" "$OS_INTERFACE" || void "could not derive the project-scoped cloud"
     for i in $(seq 1 10); do [ "$(osp token issue -f value -c project_id 2>/dev/null)" = "$PROJECT_ID" ] && break; sleep 3; done
     [ "$(osp token issue -f value -c project_id 2>/dev/null)" = "$PROJECT_ID" ] || void "the project-scoped cloud does not scope to $P"
-    osp image show "$IMAGE_ID" -f value -c id >/dev/null 2>&1 || void "image '$IMAGE_NAME' is not visible from the proof project"
-    NET_ID=$(osp network create "$P-net" -f value -c id 2>"$OUT/err.txt") || void "could not create the network ($(head -c 300 "$OUT/err.txt"))"
-    SUBNET_ID=$(osp subnet create "$P-subnet" --network "$NET_ID" --subnet-range 10.251.0.0/24 -f value -c id 2>"$OUT/err.txt") \
-      || void "could not create the subnet ($(head -c 300 "$OUT/err.txt"))"
-    PORT_ID=$(osp port create "$P-port" --network "$NET_ID" -f value -c id 2>"$OUT/err.txt") || void "could not create the port ($(head -c 300 "$OUT/err.txt"))"
-    VOL_ID=$(osp volume create "$P-vol" --size 1 -f value -c id 2>"$OUT/err.txt") || void "could not create the volume ($(head -c 300 "$OUT/err.txt"))"
-    for i in $(seq 1 60); do [ "$(vol_status)" = available ] && break; sleep 5; done
-    [ "$(vol_status)" = available ] || void "the volume never became available"
+    if [ "$SLICE" = full ]; then         # the network, port and volume are for the server and the attachment only
+      osp image show "$IMAGE_ID" -f value -c id >/dev/null 2>&1 || void "image '$IMAGE_NAME' is not visible from the proof project"
+      NET_ID=$(osp network create "$P-net" -f value -c id 2>"$OUT/err.txt") || void "could not create the network ($(head -c 300 "$OUT/err.txt"))"
+      SUBNET_ID=$(osp subnet create "$P-subnet" --network "$NET_ID" --subnet-range 10.251.0.0/24 -f value -c id 2>"$OUT/err.txt") \
+        || void "could not create the subnet ($(head -c 300 "$OUT/err.txt"))"
+      PORT_ID=$(osp port create "$P-port" --network "$NET_ID" -f value -c id 2>"$OUT/err.txt") || void "could not create the port ($(head -c 300 "$OUT/err.txt"))"
+      VOL_ID=$(osp volume create "$P-vol" --size 1 -f value -c id 2>"$OUT/err.txt") || void "could not create the volume ($(head -c 300 "$OUT/err.txt"))"
+      for i in $(seq 1 60); do [ "$(vol_status)" = available ] && break; sleep 5; done
+      [ "$(vol_status)" = available ] || void "the volume never became available"
+    fi
     # nova.url: the compute endpoint as the controllers will see it, with the /v2.1/<project_id> path the chart requires
     NOVA_URL=$(k exec "$CLI" -- python3 -c '
 import openstack, sys
@@ -282,8 +301,11 @@ ready()     { [ "$(cond "$1" "$2" Ready)" = True ]; }
 crf()       { k get "$1" "$2" -o json > "$OUT/.cr.tmp" 2>/dev/null || return 1; jv "$OUT/.cr.tmp" "$3"; }
 gone()      { ! k get "$1" "$2" >/dev/null 2>&1; }
 nova_code() { nova_raw GET "$1" | py 'import json,sys; print(json.load(sys.stdin)["status"])'; }
-count_servers() { nova_raw GET "/servers?name=$(q "^$P-vm\$")" | py 'import json,sys
+# count_servers [pattern]: servers matching Nova's ?name= (default: exactly $P-vm; "^$P-" = every server of the run)
+count_servers() { nova_raw GET "/servers?name=$(q "${1:-^$P-vm\$}")" | py 'import json,sys
 d=json.load(sys.stdin); print(len(d["body"]["servers"]) if d["status"]==200 else -1)'; }
+count_aggregates() { nova_raw GET /os-aggregates | py 'import json,sys
+d=json.load(sys.stdin); print(sum(1 for a in d["body"]["aggregates"] if str(a.get("name","")).startswith(sys.argv[1])) if d["status"]==200 else -1)' "$P-"; }
 
 PLURALS=""
 cleanup() {
@@ -353,10 +375,11 @@ kubectl get crd restdefinitions.ogen.krateo.io >/dev/null 2>&1 || void "oasgen-p
 [ -n "$CHART" ] && [ -f "$CHART/Chart.yaml" ] || void "CHART must be this chart's directory"
 grep -q 'CHART_VERSION' "$CHART/Chart.yaml" && void "$CHART/Chart.yaml is not stamped (version: CHART_VERSION)"
 case $ADMIN_KINDS in own|skip) ;; *) void "ADMIN_KINDS must be own or skip" ;; esac
+case $SLICE in full|small) ;; *) void "SLICE must be full or small" ;; esac
 grep -E '^(name|version):' "$CHART/Chart.yaml" > "$OUT/chart.txt"
 kubectl get deploy -A -o jsonpath='{range .items[*]}{.spec.template.spec.containers[*].image}{"\n"}{end}' 2>/dev/null \
   | grep -E 'oasgen-provider|rest-dynamic-controller' | sort | uniq -c > "$OUT/oasgen-images.txt" || true
-{ echo "run $P, backend $BACKEND, chart $(tr '\n' ' ' < "$OUT/chart.txt"), admin kinds $ADMIN_KINDS"; echo "oasgen images (at start):"; cat "$OUT/oasgen-images.txt"; } >> "$OUT/verdict.txt"
+{ echo "run $P, backend $BACKEND, chart $(tr '\n' ' ' < "$OUT/chart.txt"), admin kinds $ADMIN_KINDS, slice $SLICE"; echo "oasgen images (at start):"; cat "$OUT/oasgen-images.txt"; } >> "$OUT/verdict.txt"
 be_preflight
 
 # The blocks and kinds, read from the chart's values (awk: no YAML library is assumed on the host).
@@ -364,11 +387,15 @@ BLOCKS=$(awk '/^restdefinitions:/{r=1;next} r&&/^[^ #]/{exit} r&&/^  [a-z_]+:[ ]
 kind_of() { awk -v want="$1" '/^restdefinitions:/{r=1;next} r&&/^[^ #]/{exit} r&&/^  [a-z_]+:[ ]*$/{b=$1; sub(":","",b)} r&&b==want&&/^    resourceKind:/{print $2; exit}' "$CHART/values.yaml"; }
 [ "$(echo $BLOCKS | wc -w)" -eq 7 ] || void "expected the seven restdefinitions blocks in $CHART/values.yaml, read: $BLOCKS"
 ADMIN="flavor aggregate quota"
+SMALL="keypair server_group aggregate"
 ON=""; SETS=""
 for b in $BLOCKS; do
   SETS="$SETS --set restdefinitions.$b.resourceGroup=$GROUP"
-  if [ "$ADMIN_KINDS" = skip ] && echo " $ADMIN " | grep -q " $b "; then SETS="$SETS --set restdefinitions.$b.enabled=false"; else ON="$ON $b"; fi
+  if [ "$ADMIN_KINDS" = skip ] && echo " $ADMIN " | grep -q " $b "; then SETS="$SETS --set restdefinitions.$b.enabled=false"
+  elif [ "$SLICE" = small ] && ! echo " $SMALL " | grep -q " $b "; then SETS="$SETS --set restdefinitions.$b.enabled=false"
+  else ON="$ON $b"; fi
 done
+on() { echo " $ON " | grep -q " $1 "; }   # is this block installed in this run
 declare -A KIND PL
 for b in $ON; do KIND[$b]=$(kind_of "$b"); [ -n "${KIND[$b]}" ] || void "no resourceKind for $b"; PL[$b]=$(echo "${KIND[$b]}" | tr 'A-Z' 'a-z')s; done
 # delete order for the clean-up: dependents first
@@ -428,6 +455,8 @@ if wait_until 180 "ComputeServerGroup Ready" ready "$(R server_group)" "$P-sg"; 
 else save_cr K2 "$(R server_group)" "$P-sg"; bad "K2 ComputeServerGroup not Ready (see K2.cr.json)"; fi
 
 # ---- K3 one server on m1.tiny, booted on our port, with our key (#283) ----------------------------------------
+SID=""
+if on server; then
 cr server "$P-vm" "  server:
     name: $P-vm
     flavorRef: \"$FLAVOR_ID\"
@@ -438,7 +467,6 @@ cr server "$P-vm" "  server:
     metadata:
       kogp: \"$RUN\"" || void "could not create the Instance ($(head -c 300 "$OUT/apply-$P-vm.log"))"
 active() { ready "$(R server)" "$P-vm" && [ "$(crf "$(R server)" "$P-vm" 'd["status"]["server"]["status"]')" = ACTIVE ]; }
-SID=""
 if wait_until 600 "Instance Ready and ACTIVE" active; then
   save_cr K3 "$(R server)" "$P-vm"; SID=$(jv "$OUT/K3.cr.json" 'd["status"]["server"]["id"]'); save_nova K3 GET "/servers/$SID"
   n=$(count_servers); dev=$(port_device)
@@ -468,10 +496,11 @@ if [ -n "$SID" ]; then
   else save_cr K4 "$(R volume_attachment)" "$P-att"; save_nova K4 GET "/servers/$SID/os-volume_attachments/$VOL_ID"
     bad "K4 ComputeVolumeAttachment not Ready or the volume not in-use (Cinder: '$(vol_status)')"; fi
 else bad "K4 not attempted: K3 produced no server id"; fi
+fi   # on server
 
 # ---- K6-K8 the admin-only kinds, on objects of our own only -------------------------------------------------------
-FL_ID=""; AG_ID=""
-if [ "$ADMIN_KINDS" = own ]; then
+FL_ID=""; AG_ID=""; QK=7                     # QK: the key_pairs quota the CR sets now (U3 changes it)
+if on flavor; then
   cr flavor "$P-fl" "  flavor:
     name: $P-fl
     ram: 64
@@ -485,7 +514,8 @@ if [ "$ADMIN_KINDS" = own ]; then
       ok "K6 ComputeFlavor Ready; Nova has the PRIVATE flavor $P-fl (64 MB, 1 vCPU, 0 GB), and status.flavor.ram says 64"
     else bad "K6 flavor: Nova answered $(jv "$OUT/K6.nova.json" 'd["status"]') $(jv "$OUT/K6.nova.json" 'd["body"]')"; fi
   else save_cr K6 "$(R flavor)" "$P-fl"; bad "K6 ComputeFlavor not Ready (see K6.cr.json)"; fi
-
+fi
+if on aggregate; then
   cr aggregate "$P-ag" "  aggregate:
     name: $P-ag" || void "could not create the ComputeAggregate ($(head -c 300 "$OUT/apply-$P-ag.log"))"
   if wait_until 180 "ComputeAggregate Ready" ready "$(R aggregate)" "$P-ag"; then
@@ -494,7 +524,8 @@ if [ "$ADMIN_KINDS" = own ]; then
       ok "K7 ComputeAggregate Ready; Nova has $P-ag ($AG_ID) with no hosts and no metadata"
     else bad "K7 aggregate: Nova answered $(jv "$OUT/K7.nova.json" 'd["status"]') $(jv "$OUT/K7.nova.json" 'd["body"]')"; fi
   else save_cr K7 "$(R aggregate)" "$P-ag"; bad "K7 ComputeAggregate not Ready (see K7.cr.json)"; fi
-
+fi
+if on quota; then
   cr quota "$P-quota" "  tenant_id: \"$PROJECT_ID\"
   quota_set:
     key_pairs: 7
@@ -505,7 +536,9 @@ if [ "$ADMIN_KINDS" = own ]; then
       ok "K8 ComputeQuota Ready; Nova's quota for the proof project says key_pairs 7, server_groups 7"
     else bad "K8 quota: Nova answered $(jv "$OUT/K8.nova.json" 'd["body"]')"; fi
   else save_cr K8 "$(R quota)" "$P-quota"; bad "K8 ComputeQuota not Ready (see K8.cr.json)"; fi
-else note "K6-K8 skipped (ADMIN_KINDS=skip): ComputeFlavor, ComputeAggregate and ComputeQuota are not covered by this run"; fi
+fi
+[ "$ADMIN_KINDS" = own ] || note "K6-K8 skipped (ADMIN_KINDS=skip): ComputeFlavor, ComputeAggregate and ComputeQuota are not covered by this run"
+[ "$SLICE" = full ] || note "SLICE=$SLICE: only$ON are installed; the other kinds are not covered by this run"
 
 # ---- K5 one full resync: every CR stays Ready, and nothing is written ------------------------------------------
 # Evidence of "nothing written": no update event on any of our CRs, Nova's own server.updated and the aggregate's
@@ -543,6 +576,99 @@ print(len(w), len(g))' "$T0" > "$OUT/K5-standin.txt" 2>/dev/null
   else bad "K5s stand-in log: ${nw:-?} writes and ${ng:-?} observe GETs in the window"; fi
 fi
 
+# ---- U: changes, each against Nova's value read BEFORE the edit ----------------------------------------------------
+# A U check passes only if Nova's value before != after == the CR's new value (so an update that never reached Nova,
+# or an edit that changed nothing, cannot pass), the CR is Ready again, the object keeps its id, and the run still
+# has exactly one such object: an Observe keyed on the changed field would read the edit as a new object and CREATE
+# a second one (#391). Evidence: <check>.before.nova.json, <check>.cr.json, <check>.nova.json, <check>.patch.log.
+TU0=$(date +%s); UPUTS=""                    # UPUTS: the Nova paths an admitted edit should reach with one PUT each
+edit() { k patch "$1" "$2" --type=merge -p "$3" >"$OUT/$4.patch.log" 2>&1; }   # <resource> <name> <merge patch> <check>
+VM_NEW=$P-vm-renamed; AG_NEW=$P-ag-renamed; QK_NEW=9
+if [ -n "$SID" ] && k get "$(R server)" "$P-vm" >/dev/null 2>&1; then
+  save_nova U1.before GET "/servers/$SID"; b4=$(jv "$OUT/U1.before.nova.json" 'd["body"]["server"]["name"]')
+  if edit "$(R server)" "$P-vm" "{\"spec\":{\"server\":{\"name\":\"$VM_NEW\"}}}" U1; then
+    UPUTS="$UPUTS /servers/$SID"
+    u1() { ready "$(R server)" "$P-vm" && [ "$(nova_raw GET "/servers/$SID" | py 'import json,sys; print(json.load(sys.stdin)["body"]["server"]["name"])' 2>/dev/null)" = "$VM_NEW" ]; }
+    wait_until 300 "Instance renamed in Nova and Ready" u1
+    save_cr U1 "$(R server)" "$P-vm"; save_nova U1 GET "/servers/$SID"
+    af=$(jv "$OUT/U1.nova.json" 'd["body"]["server"]["name"]'); want=$(jv "$OUT/U1.cr.json" 'd["spec"]["server"]["name"]')
+    crid=$(jv "$OUT/U1.cr.json" 'd["status"]["server"]["id"]'); st=$(jv "$OUT/U1.cr.json" 'd["status"]["server"].get("name")'); n=$(count_servers "^$P-")
+    if [ -n "$b4" ] && [ "$b4" != "$af" ] && [ "$af" = "$want" ] && [ "$crid" = "$SID" ] && [ "$n" = 1 ] && ready "$(R server)" "$P-vm"; then
+      ok "U1 Instance renamed: Nova's name '$b4' -> '$af' (the CR's spec; status.server.name '$st'), same id $SID, Ready, exactly 1 server named $P-*"
+    else bad "U1 Instance rename: Nova's name '$b4' -> '$af', CR spec '$want', CR id '$crid' (was $SID), servers named $P-*: $n, Ready: $(cond "$(R server)" "$P-vm")"; fi
+  else bad "U1 Instance: the edit was refused ($(head -c 300 "$OUT/U1.patch.log"))"; fi
+fi
+if [ -n "$AG_ID" ] && k get "$(R aggregate)" "$P-ag" >/dev/null 2>&1; then
+  save_nova U2.before GET "/os-aggregates/$AG_ID"; b4=$(jv "$OUT/U2.before.nova.json" 'd["body"]["aggregate"]["name"]')
+  if edit "$(R aggregate)" "$P-ag" "{\"spec\":{\"aggregate\":{\"name\":\"$AG_NEW\"}}}" U2; then
+    UPUTS="$UPUTS /os-aggregates/$AG_ID"
+    u2() { ready "$(R aggregate)" "$P-ag" && [ "$(nova_raw GET "/os-aggregates/$AG_ID" | py 'import json,sys; print(json.load(sys.stdin)["body"]["aggregate"]["name"])' 2>/dev/null)" = "$AG_NEW" ]; }
+    wait_until 300 "ComputeAggregate renamed in Nova and Ready" u2
+    save_cr U2 "$(R aggregate)" "$P-ag"; save_nova U2 GET "/os-aggregates/$AG_ID"
+    af=$(jv "$OUT/U2.nova.json" 'd["body"]["aggregate"]["name"]'); want=$(jv "$OUT/U2.cr.json" 'd["spec"]["aggregate"]["name"]')
+    crid=$(jv "$OUT/U2.cr.json" 'd["status"]["aggregate"]["id"]'); st=$(jv "$OUT/U2.cr.json" 'd["status"]["aggregate"].get("name")'); n=$(count_aggregates)
+    if [ -n "$b4" ] && [ "$b4" != "$af" ] && [ "$af" = "$want" ] && [ "$crid" = "$AG_ID" ] && [ "$n" = 1 ] && ready "$(R aggregate)" "$P-ag"; then
+      ok "U2 ComputeAggregate renamed: Nova's name '$b4' -> '$af' (the CR's spec; status.aggregate.name '$st'), same id $AG_ID, Ready, exactly 1 aggregate named $P-*"
+    else bad "U2 ComputeAggregate rename: Nova's name '$b4' -> '$af', CR spec '$want', CR id '$crid' (was $AG_ID), aggregates named $P-*: $n, Ready: $(cond "$(R aggregate)" "$P-ag")"; fi
+  else bad "U2 ComputeAggregate: the edit was refused ($(head -c 300 "$OUT/U2.patch.log"))"; fi
+fi
+if on quota && k get "$(R quota)" "$P-quota" >/dev/null 2>&1; then
+  qv='[d["body"]["quota_set"]["key_pairs"], d["body"]["quota_set"]["server_groups"]]'
+  save_nova U3.before GET "/os-quota-sets/$PROJECT_ID"; b4=$(jv "$OUT/U3.before.nova.json" "$qv")
+  if edit "$(R quota)" "$P-quota" "{\"spec\":{\"quota_set\":{\"key_pairs\":$QK_NEW,\"server_groups\":$QK_NEW}}}" U3; then
+    QK=$QK_NEW; UPUTS="$UPUTS /os-quota-sets/$PROJECT_ID"
+    u3() { ready "$(R quota)" "$P-quota" && [ "$(nova_raw GET "/os-quota-sets/$PROJECT_ID" > "$OUT/.q.tmp"; jv "$OUT/.q.tmp" "$qv")" = "[$QK_NEW, $QK_NEW]" ]; }
+    wait_until 300 "ComputeQuota set in Nova and Ready" u3
+    save_cr U3 "$(R quota)" "$P-quota"; save_nova U3 GET "/os-quota-sets/$PROJECT_ID"
+    af=$(jv "$OUT/U3.nova.json" "$qv"); want=$(jv "$OUT/U3.cr.json" '[d["spec"]["quota_set"]["key_pairs"], d["spec"]["quota_set"]["server_groups"]]')
+    if [ -n "$b4" ] && [ "$b4" != "$af" ] && [ "$af" = "$want" ] && ready "$(R quota)" "$P-quota"; then
+      ok "U3 ComputeQuota changed: Nova's [key_pairs, server_groups] $b4 -> $af (the CR's spec) for the proof project, Ready"
+    else bad "U3 ComputeQuota change: Nova's [key_pairs, server_groups] $b4 -> '$af', CR spec $want, Ready: $(cond "$(R quota)" "$P-quota")"; fi
+  else bad "U3 ComputeQuota: the edit was refused ($(head -c 300 "$OUT/U3.patch.log"))"; fi
+fi
+if [ -n "$SID" ] && on volume_attachment && k get "$(R volume_attachment)" "$P-att" >/dev/null 2>&1; then
+  RA=$(R volume_attachment)
+  atts='[(a["volumeId"], a["device"]) for a in d["body"]["volumeAttachments"]]'
+  save_cr U4.before "$RA" "$P-att"; save_nova U4.before GET "/servers/$SID/os-volume_attachments"
+  g0=$(jv "$OUT/U4.before.cr.json" 'd["metadata"]["generation"]'); b4=$(jv "$OUT/U4.before.nova.json" "$atts")
+  # Control: an edit of device, which names nothing, is ADMITTED (a server-side dry run: it passes admission and
+  # changes nothing), so a refusal below is the rule and not a CR the API server rejects anyway.
+  if k patch "$RA" "$P-att" --type=merge --dry-run=server -p '{"spec":{"volumeAttachment":{"device":"/dev/vdz"}}}' >"$OUT/U4.control.log" 2>&1; then ctl_ok=1; else ctl_ok=""; fi
+  refused=0; admitted=""
+  for e in "{\"spec\":{\"volumeAttachment\":{\"volumeId\":\"$(py 'import uuid; print(uuid.uuid4())')\"}}}" \
+           "{\"spec\":{\"server_id\":\"$(py 'import uuid; print(uuid.uuid4())')\"}}"; do
+    if edit "$RA" "$P-att" "$e" U4; then
+      admitted="$admitted $e"     # undo at once, before the controller can act on it
+      k patch "$RA" "$P-att" --type=merge -p "{\"spec\":{\"server_id\":\"$SID\",\"volumeAttachment\":{\"volumeId\":\"$VOL_ID\"}}}" >/dev/null 2>&1 || true
+    elif grep -q 'is immutable' "$OUT/U4.patch.log"; then refused=$((refused+1))
+    else admitted="$admitted refused-for-another-reason:$(head -c 200 "$OUT/U4.patch.log")"; fi
+  done
+  sleep 10                        # a controller acting on an edit that slipped through would show in Nova by now
+  save_cr U4 "$RA" "$P-att"; save_nova U4 GET "/servers/$SID/os-volume_attachments"
+  g1=$(jv "$OUT/U4.cr.json" 'd["metadata"]["generation"]'); af=$(jv "$OUT/U4.nova.json" "$atts")
+  sp=$(jv "$OUT/U4.cr.json" '[d["spec"]["server_id"], d["spec"]["volumeAttachment"]["volumeId"]]')
+  if [ -z "$ctl_ok" ]; then bad "U4 control: an edit of device was refused too, so the refusals prove nothing ($(head -c 300 "$OUT/U4.control.log"))"
+  elif [ "$refused" = 2 ] && [ -z "$admitted" ] && [ "$g1" = "$g0" ] && [ "$sp" = "[\"$SID\", \"$VOL_ID\"]" ] \
+       && [ -n "$b4" ] && [ "$af" = "$b4" ] && [ "$(jv "$OUT/U4.nova.json" 'len(d["body"]["volumeAttachments"])')" = 1 ] \
+       && [ "$(jv "$OUT/U4.nova.json" 'd["body"]["volumeAttachments"][0]["volumeId"]')" = "$VOL_ID" ] && ready "$RA" "$P-att"; then
+    ok "U4 ComputeVolumeAttachment: edits of volumeId and server_id REFUSED ('is immutable'), a device edit admitted (control); generation $g0 unchanged; Nova still has exactly the one attachment $af"
+  else bad "U4 ComputeVolumeAttachment: refused $refused of 2, admitted:${admitted:- none}; generation $g0 -> $g1; spec $sp; Nova's attachments $b4 -> $af"; fi
+fi
+# Us (stand-in only): the request log, which sees every controller request, has exactly one PUT per admitted edit
+# above and no write at all to the attachment (a refused edit reaches no controller).
+if [ "$BACKEND" = standin ] && [ -n "$UPUTS$SID" ]; then
+  ctl GET /_log | py 'import json,sys,collections
+t0=float(sys.argv[1]); want=sys.argv[2].split()
+after=[r for r in json.load(sys.stdin) if r[0] >= t0 and r[4] == "ctl"]
+puts=collections.Counter(r[2] for r in after if r[1] == "PUT")
+att=[r[1] + " " + r[2] for r in after if r[1] in ("POST","PUT","DELETE") and "os-volume_attachments" in r[2]]
+json.dump({"puts": puts, "attachment_writes": att, "want": want}, open(sys.argv[3], "w"))
+bad=[p for p in want if puts.get(p) != 1] + [p for p in puts if p not in want]
+print("ok" if not bad and not att else "bad %s %s" % ({p: puts.get(p, 0) for p in set(want) | set(puts)}, att))' "$TU0" "$UPUTS" "$OUT/Us-standin.json" > "$OUT/Us-standin.txt" 2>&1
+  if [ "$(cat "$OUT/Us-standin.txt")" = ok ]; then ok "Us stand-in log: exactly one controller PUT to each of$UPUTS, no write to the attachment"
+  else bad "Us stand-in log: $(head -c 400 "$OUT/Us-standin.txt") (wanted one PUT each to$UPUTS)"; fi
+fi
+
 # ---- D: deletes in reverse, each "CR gone and Nova object gone" ---------------------------------------------------
 del() { k delete "$1" "$2" --wait=false >/dev/null 2>&1; wait_until "${3:-180}" "$2 CR gone" gone "$1" "$2"; }
 if [ -n "$SID" ] && k get "$(R volume_attachment)" "$P-att" >/dev/null 2>&1; then
@@ -553,11 +679,11 @@ if [ -n "$SID" ] && k get "$(R volume_attachment)" "$P-att" >/dev/null 2>&1; the
       || bad "D4 attachment: Nova still answers $(jv "$OUT/D4.nova.json" 'd["status"]')"
   else bad "D4 attachment: CR not gone, or the volume not available (Cinder: '$(vol_status)')"; fi
 fi
-if k get "$(R server)" "$P-vm" >/dev/null 2>&1; then
+if on server && k get "$(R server)" "$P-vm" >/dev/null 2>&1; then
   srvgone() { [ "$(nova_code "/servers/$SID")" = 404 ]; }
   if del "$(R server)" "$P-vm" 300 && { [ -z "$SID" ] || wait_until 180 "server 404" srvgone; }; then
     [ -z "$SID" ] || save_nova D3 GET "/servers/$SID"
-    n=$(count_servers); [ "$n" = 0 ] && ok "D3 Instance: CR gone, Nova answers 404 for $SID, no server named $P-vm" || bad "D3 Instance: $n servers named $P-vm remain"
+    n=$(count_servers "^$P-vm"); [ "$n" = 0 ] && ok "D3 Instance: CR gone, Nova answers 404 for $SID, no server named $P-vm*" || bad "D3 Instance: $n servers named $P-vm* remain"
   else bad "D3 Instance: CR or server not gone (Nova: $(nova_code "/servers/$SID"))"; fi
 fi
 d_simple() {  # <check> <block> <name> <nova path>
@@ -569,17 +695,17 @@ d_simple() {  # <check> <block> <name> <nova path>
 }
 [ -z "$SG_ID" ] || d_simple D2 server_group "$P-sg" "/os-server-groups/$SG_ID"
 d_simple D1 keypair "$P-key" "/os-keypairs/$P-key"
-if [ "$ADMIN_KINDS" = own ]; then
-  [ -z "$FL_ID" ] || d_simple D6 flavor "$P-fl" "/flavors/$FL_ID"
-  [ -z "$AG_ID" ] || d_simple D7 aggregate "$P-ag" "/os-aggregates/$AG_ID"
-  if k get "$(R quota)" "$P-quota" >/dev/null 2>&1; then
-    if del "$(R quota)" "$P-quota"; then
-      save_nova D8 GET "/os-quota-sets/$PROJECT_ID"
-      [ "$(jv "$OUT/D8.nova.json" 'd["body"]["quota_set"]["key_pairs"]')" != 7 ] && ok "D8 ComputeQuota: CR gone, the project's quota is back to its default (key_pairs $(jv "$OUT/D8.nova.json" 'd["body"]["quota_set"]["key_pairs"]'))" \
-        || bad "D8 ComputeQuota: CR gone, but key_pairs is still 7"
-    else save_nova D8 GET "/os-quota-sets/$PROJECT_ID"; save_cr D8 "$(R quota)" "$P-quota"
-      bad "D8 ComputeQuota: the CR did not delete within its bound; Nova's quota key_pairs is now $(jv "$OUT/D8.nova.json" 'd["body"]["quota_set"]["key_pairs"]') (7 = not reset). Expected on 0.1.16: #452 (Nova's quota GET is always 200, so the deletion check never sees it gone)"; fi
-  fi
+# D6-D8 address the objects by id (or the project), so a U rename above does not hide them from these checks.
+[ -z "$FL_ID" ] || d_simple D6 flavor "$P-fl" "/flavors/$FL_ID"
+[ -z "$AG_ID" ] || d_simple D7 aggregate "$P-ag" "/os-aggregates/$AG_ID"
+if on quota && k get "$(R quota)" "$P-quota" >/dev/null 2>&1; then
+  if del "$(R quota)" "$P-quota"; then
+    save_nova D8 GET "/os-quota-sets/$PROJECT_ID"; kp=$(jv "$OUT/D8.nova.json" 'd["body"]["quota_set"]["key_pairs"]')
+    # neither value this run ever set (7 by K8, $QK after U3) may survive the delete
+    [ -n "$kp" ] && [ "$kp" != 7 ] && [ "$kp" != "$QK" ] && ok "D8 ComputeQuota: CR gone, the project's quota is back to its default (key_pairs $kp)" \
+      || bad "D8 ComputeQuota: CR gone, but key_pairs is '$kp', a value this run set (7, then $QK)"
+  else save_nova D8 GET "/os-quota-sets/$PROJECT_ID"; save_cr D8 "$(R quota)" "$P-quota"
+    bad "D8 ComputeQuota: the CR did not delete within its bound; Nova's quota key_pairs is now $(jv "$OUT/D8.nova.json" 'd["body"]["quota_set"]["key_pairs"]') ($QK = not reset). Expected until oasgen carries the #1420 repair: #452 (Nova's quota GET is always 200, so the deletion check never sees it gone)"; fi
 fi
 kill "$WATCHDOG" 2>/dev/null || true
 finish
