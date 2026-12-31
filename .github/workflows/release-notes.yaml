@@ -66,39 +66,10 @@ jobs:
     # with a warning rather than failing the release -- which is why nothing
     # here has ever gone red over it. Worth knowing before trusting that the
     # release feed is actually being written.
-    # `@main` IS DELIBERATE HERE. DO NOT PIN THIS TO A SHA.
-    #
-    # Diego decided this on 2026-11-07 and reaffirmed it on 2026-11-18, both
-    # times asked DIRECTLY rather than through a relay -- because both times it
-    # arrived as "the org standard now says pin everything", and a relayed
-    # decision is not the decision.
-    #
-    # THE REASON IS A TRUST BOUNDARY, NOT A PREFERENCE. `krateo-platformops/.github`
-    # is owned by the org that owns this repo: pinning it buys no review gate the
-    # org does not already have, and costs a PR in every consumer for every
-    # shared CI fix. Floating on the branch is how one fix reaches 51 repos
-    # without 51 pull requests.
-    #
-    # THE CHARTS PUBLISHER IS PINNED, AND THAT IS CONSISTENT RATHER THAN
-    # CONTRADICTORY: `krateo-blueprints/charts/.../publish-chart.yaml` takes an
-    # org-wide write-scoped secret from 29 callers, so a credential crosses a
-    # trust boundary there. See release.yaml, which pins the shared release-oci to
-    # a full SHA on purpose -- and release-oci in turn pins that publisher.
-    # Different exposure, different answer -- do not apply one rule to both.
-    #
-    # RULE 9's ENFORCEMENT JOB NOW UNDERSTANDS THIS, SO WE CALL IT. The previous
-    # version of this paragraph said the job "CANNOT be adopted here" and "this
-    # repo does not call it" -- true when written, false since charts 1.3.0.
-    # `pinned-uses.yaml` gained a recorded-float form, and the reason may be the
-    # comment block immediately above the `uses:` line (`reason_above`, same job,
-    # no blank line between), which is what this block is. So the float is now
-    # ENFORCED AS DELIBERATE rather than merely explained: an unrecorded float
-    # fails, a float of a non-org-owned reusable fails, and the publisher can
-    # never float at all.
-    #
-    # The marker's date is when the float was recorded here, not when the
-    # decision was taken -- the decision dates are above.
-    uses: krateo-platformops/.github/.github/workflows/release-notes.yaml@334316a50318859713846f018baece8ce7fb1b8e # 3.11.0
+    # Pinned to a commit, the org default since 2026-11-22 (krateo-platformops/.github CONTRIBUTING.md); Diego
+    # confirmed pinning these calls on 2026-12-26, replacing the earlier @main decisions of 2026-11-07 and
+    # 2026-11-18. Every shared call sits on one release, 3.21.0, since 2026-12-29 (Diego's decision).
+    uses: krateo-platformops/.github/.github/workflows/release-notes.yaml@085c20922c85d23f6c59aad6912e175ffb62b1e3 # 3.21.0
     # Pinned 2026-12-05. @main meant the code that ran was whatever was on main that day, so this
     # repo's 0.1.9-0.1.13 executed PRE-3.4.0 code and published fallback bodies on GREEN runs: the
     # red gate did not exist yet. 3.8.1 ends the run RED on a fallback. Measured end to end by

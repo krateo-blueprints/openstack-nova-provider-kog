@@ -123,7 +123,7 @@ jobs:
     permissions:
       contents: read
       packages: write
-    uses: krateo-platformops/.github/.github/workflows/release-oci.yaml@16b20aaa0fd47885791fed7c107a044037e0b5c9 # 3.10.6
+    uses: krateo-platformops/.github/.github/workflows/release-oci.yaml@085c20922c85d23f6c59aad6912e175ffb62b1e3 # 3.21.0
     with:
       # On a tag the ref name IS the version; on a dispatch it is a branch name, so the input
       # supplies it.

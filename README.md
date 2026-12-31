@@ -127,10 +127,14 @@ export OS_USERNAME=... OS_PASSWORD=... OS_PROJECT_ID=... OS_REGION_NAME=GRA11
 ./scripts/get-token.sh --upstream
 # NOVA_URL=https://compute.gra11.cloud.ovh.net/v2.1/<projectId>
 
-helm install nova oci://ghcr.io/krateo-blueprints/charts/openstack-nova-operator-kog --version 0.1.16 \
+helm install nova oci://ghcr.io/krateo-blueprints/charts/openstack-nova-operator-kog --version 0.1.17 \
   -n krateo-system --create-namespace \
   --set nova.url="$NOVA_URL"
 ```
+
+> [!IMPORTANT]
+> **Install once per cluster, by one route: the chart or the Composition, not
+> both.**
 
 > [!NOTE]
 > **Install by OCI reference with an explicit `--version`, as above, and the
