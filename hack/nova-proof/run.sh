@@ -30,8 +30,8 @@
 #   SLICE          full (default): all seven kinds; small: ComputeKeypair, ComputeServerGroup and (with ADMIN_KINDS=own)
 #                  ComputeAggregate only, created, changed and deleted, with no server, port or volume, for a short
 #                  first run; the other kinds are not installed
-# CHECKS. K* create and observe (K8 reads the quota before the CR, D8 compares against it; K9 is the member control
-# under TWO CREDENTIALS below), K5 one resync without a write, U* change, D* delete. Right before the first CR, Nova
+# CHECKS. K* create and observe (K8 reads the quota before the CR, D8 compares against it; K9 and K9t are the member
+# control under TWO CREDENTIALS below), K5 one resync without a write, U* change, D* delete. Right before the first CR, Nova
 # must answer GET /servers with 200 as the admin and as the member, or the run is VOID. Every U check reads Nova's
 # value BEFORE the edit and requires before != after == the CR's new value, so an update that never reached Nova
 # (or an edit that changed nothing) cannot pass; and it requires the object's id unchanged and still exactly one
@@ -51,8 +51,12 @@
 # with a MEMBER of the proof project (user kogp-<run>-member, role member, password generated in the client pod and
 # never printed, token in Secret kogp-token-member); the admin-only kinds (flavor, aggregate, quota) with the admin
 # token in kogp-token. Nova key pairs belong to a USER, so the key pair is read and removed as the member. K9 is the
-# control that the split is real: one admin-only CR against the MEMBER's Configuration must stay not Ready with
-# Nova's 403, create nothing in Nova, and then delete.
+# control that the split is real: one admin-only CR against the MEMBER's Configuration, judged twice so that setup and
+# subject fail differently:
+#   K9   the split is real: the CR is never Ready, shows the refusal (403, forbidden or "not permitted", in a
+#        condition or an event), nothing is created in Nova, and the CR deletes
+#   K9t  the CR tells the truth after that refusal: its Ready condition does not claim the create succeeded (neither
+#        reason NoIdentifierRecorded nor "reported success"); not judged when K9 saw no refusal on the CR
 #
 # SECRETS. BACKEND=openstack only checks that openstack-kog-clouds exists and mounts it into one openstack-client
 # pod, as hack/tag-proof does; inside it a project-scoped clouds.yaml is derived and never printed. This chart's
@@ -408,14 +412,21 @@ for line in sys.stdin:
   fi
   # 4. the chart, its CRDs (in the proof group only), the Secret
   helm -n "$NS" uninstall "$REL" >/dev/null 2>&1 || true
-  kubectl get crd -o name 2>/dev/null | grep -E "\.${GROUP//./\\.}$" | xargs -r kubectl delete --timeout=60s >/dev/null 2>&1 || true
+  local crds c ts inst
+  crds=$(kubectl get crd -o name 2>/dev/null | grep -E "\.${GROUP//./\\.}$")
+  [ -z "$crds" ] || kubectl delete $crds --wait=false >/dev/null 2>&1 || true
+  for c in $crds; do kubectl wait --for=delete "$c" --timeout=300s >/dev/null 2>&1 || true; done   # deletion is asynchronous
   k delete secret kogp-token kogp-token-member --ignore-not-found >/dev/null 2>&1 || true
   # 5. the project and what is in it
   be_project_remove
   be_project_scan | sed 's/^/LEFTOVER project /' >> "$OUT/leftovers.txt" 2>/dev/null || true
   if be_project_exists; then echo "LEFTOVER project $P ($PROJECT_ID)" >> "$OUT/leftovers.txt"; fi
   if be_member_exists; then echo "LEFTOVER user $P-member ($MEMBER_ID)" >> "$OUT/leftovers.txt"; fi
-  kubectl get crd -o name 2>/dev/null | grep -E "\.${GROUP//./\\.}$" | sed 's/^/LEFTOVER /' >> "$OUT/leftovers.txt" || true
+  for c in $(kubectl get crd -o name 2>/dev/null | grep -E "\.${GROUP//./\\.}$"); do
+    ts=$(kubectl get "$c" -o jsonpath='{.metadata.deletionTimestamp}' 2>/dev/null)
+    if inst=$(kubectl get "${c#*/}" -A -o name 2>/dev/null); then inst=$(printf '%s' "$inst" | grep -c .); else inst=unknown; fi
+    echo "LEFTOVER $c (deletionTimestamp ${ts:-none}; instances left: $inst)" >> "$OUT/leftovers.txt"
+  done
   be_teardown
   if [ -s "$OUT/leftovers.txt" ]; then
     cat "$OUT/leftovers.txt" | tee -a "$OUT/verdict.txt"; fail=$((fail+1)); echo "FAIL the clean-up left the objects above" | tee -a "$OUT/verdict.txt"
@@ -618,9 +629,10 @@ if on quota; then
 fi
 
 # ---- K9 the member/admin split is real: an admin-only CR through the MEMBER's Configuration is refused ------------
-# Expected: never Ready, Nova's 403 visible on the CR (a condition or an event), nothing created in Nova, and the CR
-# deletes. In BACKEND=standin the request log must also show a controller request of the member answered 403 (for an
-# aggregate already the observe GET is admin-only).
+# K9, expected: never Ready, the refusal visible on the CR (a condition or an event), nothing created in Nova, and the
+# CR deletes. K9t: the CR's Ready condition does not say that the refused create succeeded. In BACKEND=standin the
+# request log must also show a controller request of the member answered 403 (for an aggregate already the observe GET
+# is admin-only).
 if [ -n "$CTRL" ]; then
   if [ "$CTRL" = flavor ]; then MN=$P-fl-member; LIST="/flavors/detail?is_public=None"; LK=flavors
     MSPEC="  flavor:
@@ -644,8 +656,10 @@ while i < len(raw):
     i=len(raw)-len(raw2)+n
     for c in d.get("status",{}).get("conditions",[]) or []: txt.append("%s %s" % (c.get("reason",""), c.get("message","")))
     for e in d.get("items",[]) or []: txt.append("%s %s" % (e.get("reason",""), e.get("message","")))
-sys.exit(0 if re.search(r"\b403\b|forbidden", " ".join(txt), re.I) else 1)'; }
-  wait_until 180 "K9 control shows Nova's 403" forb; seen403=$?
+sys.exit(0 if re.search(r"\b403\b|forbidden|not permitted", " ".join(txt), re.I) else 1)'; }
+  wait_until 180 "K9 control shows Nova's refusal" forb; seen403=$?
+  # the refusal's event can come before the condition that follows it: let the CR settle before the one snapshot
+  [ "$seen403" != 0 ] || sleep 30
   save_cr K9 "$(R "$CTRL")" "$MN"; k get events --field-selector "involvedObject.name=$MN" -o json > "$OUT/K9.events.json" 2>/dev/null
   save_nova K9 GET "$LIST"; rdy=$(cond "$(R "$CTRL")" "$MN" Ready)
   innova=$(jv "$OUT/K9.nova.json" 'sum(1 for x in d["body"]["'"$LK"'"] if x.get("name")=="'"$MN"'") if d["status"]==200 else -1')
@@ -656,8 +670,21 @@ t0=float(sys.argv[1]); print(sum(1 for r in json.load(sys.stdin) if r[0] >= t0 a
   fi
   if del "$(R "$CTRL")" "$MN" 180; then gonek9=yes; else gonek9=no; fi
   if [ "$seen403" = 0 ] && [ "$rdy" != True ] && [ "$innova" = 0 ] && [ "$gonek9" = yes ] && { [ "$BACKEND" != standin ] || [ "${log403:-0}" -ge 1 ]; }; then
-    ok "K9 member control: ${KIND[$CTRL]} $MN through the member's Configuration never Ready (Ready '$rdy'), Nova's 403 on the CR, none in Nova, CR deleted (stand-in 403 answers to the member: $log403)"
-  else bad "K9 member control: 403 seen on the CR: $([ "$seen403" = 0 ] && echo yes || echo no), Ready '$rdy', named $MN in Nova: $innova, CR deleted: $gonek9, stand-in 403 answers to the member: $log403"; fi
+    ok "K9 member control: ${KIND[$CTRL]} $MN through the member's Configuration never Ready (Ready '$rdy'), Nova's refusal on the CR, none in Nova, CR deleted (stand-in 403 answers to the member: $log403)"
+  else bad "K9 member control: refusal seen on the CR: $([ "$seen403" = 0 ] && echo yes || echo no), Ready '$rdy', named $MN in Nova: $innova, CR deleted: $gonek9, stand-in 403 answers to the member: $log403"; fi
+  # K9t, from the same snapshot. Prints ok, unread (no Ready condition), or what the condition claims.
+  if [ "$seen403" = 0 ]; then
+    told=$(py 'import json,sys
+c=next((c for c in json.load(open(sys.argv[1])).get("status",{}).get("conditions",[]) if c.get("type")=="Ready"), None)
+if c is None: print("unread")
+elif c.get("reason")=="NoIdentifierRecorded" or "reported success" in c.get("message",""): print("%s: %s" % (c.get("reason",""), c.get("message","")[:160]))
+else: print("ok")' "$OUT/K9.cr.json")
+    case $told in
+      ok) ok "K9t member control: after Nova refused the create, the CR's Ready does not claim that it succeeded" ;;
+      unread|"") bad "K9t member control: no Ready condition could be read from K9.cr.json" ;;
+      *) bad "K9t member control: after Nova refused the create, the CR's Ready says '$told'" ;;
+    esac
+  else note "K9t not judged: K9 saw no refusal on the CR"; fi
 fi
 [ "$ADMIN_KINDS" = own ] || note "K6-K8 skipped (ADMIN_KINDS=skip): ComputeFlavor, ComputeAggregate and ComputeQuota are not covered by this run"
 [ "$SLICE" = full ] || note "SLICE=$SLICE: only$ON are installed; the other kinds are not covered by this run"
