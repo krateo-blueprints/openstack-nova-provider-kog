@@ -55,8 +55,11 @@
 # subject fail differently:
 #   K9   the split is real: the CR is never Ready, shows the refusal (403, forbidden or "not permitted", in a
 #        condition or an event), nothing is created in Nova, and the CR deletes
-#   K9t  the CR tells the truth after that refusal: its Ready condition does not claim the create succeeded (neither
-#        reason NoIdentifierRecorded nor "reported success"); not judged when K9 saw no refusal on the CR
+#   K9t  the CR goes on telling the truth after that refusal. A WINDOW, not a snapshot, because a later reconcile can
+#        overwrite a true condition: Ready is read every 5 s for one resync bound (RESYNC_BOUND) before the CR is
+#        deleted, and must never claim the create succeeded (reason NoIdentifierRecorded, or "reported success" in its
+#        message). K9t.reasons.txt holds each reason seen, with the seconds since the CR was created. Not judged when
+#        K9 saw no refusal on the CR, or when the time limit cut the window and nothing false had been seen
 #
 # SECRETS. BACKEND=openstack only checks that openstack-kog-clouds exists and mounts it into one openstack-client
 # pod, as hack/tag-proof does; inside it a project-scoped clouds.yaml is derived and never printed. This chart's
@@ -630,9 +633,9 @@ fi
 
 # ---- K9 the member/admin split is real: an admin-only CR through the MEMBER's Configuration is refused ------------
 # K9, expected: never Ready, the refusal visible on the CR (a condition or an event), nothing created in Nova, and the
-# CR deletes. K9t: the CR's Ready condition does not say that the refused create succeeded. In BACKEND=standin the
-# request log must also show a controller request of the member answered 403 (for an aggregate already the observe GET
-# is admin-only).
+# CR deletes. K9t: for one resync bound the CR's Ready condition never says that the refused create succeeded. In
+# BACKEND=standin the request log must also show a controller request of the member answered 403 (for an aggregate
+# already the observe GET is admin-only).
 if [ -n "$CTRL" ]; then
   if [ "$CTRL" = flavor ]; then MN=$P-fl-member; LIST="/flavors/detail?is_public=None"; LK=flavors
     MSPEC="  flavor:
@@ -668,22 +671,41 @@ sys.exit(0 if re.search(r"\b403\b|forbidden|not permitted", " ".join(txt), re.I)
     log403=$(ctl GET /_log | py 'import json,sys
 t0=float(sys.argv[1]); print(sum(1 for r in json.load(sys.stdin) if r[0] >= t0 and r[4] == "ctl" and r[5] == "member" and len(r) > 6 and r[6] == 403))' "$TK9")
   fi
+  # K9t's window, while the CR still exists. One step records the Ready reason of one CR file if it is new and exits 3
+  # if the condition claims the create succeeded. The K9 snapshot is the first step.
+  k9t_step() { py 'import json,os,sys
+secs,path,log=sys.argv[1:4]
+try: d=json.load(open(path))
+except Exception: sys.exit()
+c=next((c for c in d.get("status",{}).get("conditions",[]) if c.get("type")=="Ready"), None)
+if c is None: sys.exit()
+reason=c.get("reason") or "(no reason)"
+false=reason=="NoIdentifierRecorded" or "reported success" in c.get("message","")
+seen=[l.rstrip("\n").split("\t")[1] for l in open(log)] if os.path.exists(log) else []
+if false or reason not in seen: open(log,"a").write("%s\t%s\n" % (secs, reason))
+sys.exit(3 if false else 0)' "$1" "$2" "$OUT/K9t.reasons.txt"; }
+  k9tfalse=""; k9tw=$RESYNC_BOUND
+  if [ "$seen403" = 0 ]; then
+    rm -f "$OUT/K9t.reasons.txt"
+    l=$(left); [ "$k9tw" -gt "$l" ] && k9tw=$l
+    end=$(( $(date +%s) + k9tw ))
+    k9t_step $(( $(date +%s) - TK9 )) "$OUT/K9.cr.json" || k9tfalse=1
+    while [ -z "$k9tfalse" ] && [ "$(date +%s)" -lt "$end" ]; do
+      sleep 5
+      save_cr K9t "$(R "$CTRL")" "$MN"
+      k9t_step $(( $(date +%s) - TK9 )) "$OUT/K9t.cr.json" || k9tfalse=1
+    done
+  fi
   if del "$(R "$CTRL")" "$MN" 180; then gonek9=yes; else gonek9=no; fi
   if [ "$seen403" = 0 ] && [ "$rdy" != True ] && [ "$innova" = 0 ] && [ "$gonek9" = yes ] && { [ "$BACKEND" != standin ] || [ "${log403:-0}" -ge 1 ]; }; then
     ok "K9 member control: ${KIND[$CTRL]} $MN through the member's Configuration never Ready (Ready '$rdy'), Nova's refusal on the CR, none in Nova, CR deleted (stand-in 403 answers to the member: $log403)"
   else bad "K9 member control: refusal seen on the CR: $([ "$seen403" = 0 ] && echo yes || echo no), Ready '$rdy', named $MN in Nova: $innova, CR deleted: $gonek9, stand-in 403 answers to the member: $log403"; fi
-  # K9t, from the same snapshot. Prints ok, unread (no Ready condition), or what the condition claims.
   if [ "$seen403" = 0 ]; then
-    told=$(py 'import json,sys
-c=next((c for c in json.load(open(sys.argv[1])).get("status",{}).get("conditions",[]) if c.get("type")=="Ready"), None)
-if c is None: print("unread")
-elif c.get("reason")=="NoIdentifierRecorded" or "reported success" in c.get("message",""): print("%s: %s" % (c.get("reason",""), c.get("message","")[:160]))
-else: print("ok")' "$OUT/K9.cr.json")
-    case $told in
-      ok) ok "K9t member control: after Nova refused the create, the CR's Ready does not claim that it succeeded" ;;
-      unread|"") bad "K9t member control: no Ready condition could be read from K9.cr.json" ;;
-      *) bad "K9t member control: after Nova refused the create, the CR's Ready says '$told'. Expected until oasgen carries the repair for krateo-platformops/oasgen-provider#1454" ;;
-    esac
+    told=$(awk -F'\t' '{printf "%s%s (at %ss)", (NR>1 ? " -> " : ""), $2, $1}' "$OUT/K9t.reasons.txt" 2>/dev/null)
+    if [ -z "$told" ]; then bad "K9t member control: no Ready condition could be read from the CR"
+    elif [ -n "$k9tfalse" ]; then bad "K9t member control: after Nova refused the create, the CR's Ready went $told. Expected until oasgen carries the repair for krateo-platformops/oasgen-provider#1454"
+    elif [ "$k9tw" -lt "$RESYNC_BOUND" ]; then note "K9t not judged: the time limit cut the window to ${k9tw}s of $RESYNC_BOUND; Ready was $told"
+    else ok "K9t member control: after Nova refused the create, the CR's Ready stayed $told for $RESYNC_BOUND s, one resync bound"; fi
   else note "K9t not judged: K9 saw no refusal on the CR"; fi
 fi
 [ "$ADMIN_KINDS" = own ] || note "K6-K8 skipped (ADMIN_KINDS=skip): ComputeFlavor, ComputeAggregate and ComputeQuota are not covered by this run"
