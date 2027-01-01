@@ -682,7 +682,7 @@ else: print("ok")' "$OUT/K9.cr.json")
     case $told in
       ok) ok "K9t member control: after Nova refused the create, the CR's Ready does not claim that it succeeded" ;;
       unread|"") bad "K9t member control: no Ready condition could be read from K9.cr.json" ;;
-      *) bad "K9t member control: after Nova refused the create, the CR's Ready says '$told'" ;;
+      *) bad "K9t member control: after Nova refused the create, the CR's Ready says '$told'. Expected until oasgen carries the repair for krateo-platformops/oasgen-provider#1454" ;;
     esac
   else note "K9t not judged: K9 saw no refusal on the CR"; fi
 fi
