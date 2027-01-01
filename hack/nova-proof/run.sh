@@ -21,6 +21,7 @@
 #   ADMIN_KINDS    own (default): ComputeFlavor (a PRIVATE flavor), ComputeAggregate (no hosts, no metadata) and
 #                  ComputeQuota (the proof project's own quota) are created and removed; skip: they are not installed
 #   FLAVOR_NAME    default m1.tiny;  IMAGE_NAME default "Cirros 0.6.2 64-bit" (both must exist, else exit 2)
+#                  (a private image, as openstack-helm bootstraps it, is shared with the proof project only, for the run)
 #   OS_INTERFACE   the catalog interface the controllers use (default internal: they run inside the install)
 #   CLI_IMAGE      an openstack-client image (default: the image of an auth-bridge Deployment already in NS)
 #   RESYNC_BOUND   seconds of the no-write window, at least one controller resync (default 420)
@@ -100,7 +101,7 @@ STANDIN=kogp-standin
 mkdir -p "$OUT"
 : > "$OUT/verdict.txt"
 
-pass=0; fail=0; PROJECT_ID=""; MEMBER_ID=""; FLAVOR_ID=""; IMAGE_ID=""; NET_ID=""; SUBNET_ID=""; PORT_ID=""; VOL_ID=""; CLEANED=""
+pass=0; fail=0; PROJECT_ID=""; MEMBER_ID=""; FLAVOR_ID=""; IMAGE_ID=""; IMAGE_VIS0=""; IMAGE_SHARED=""; NET_ID=""; SUBNET_ID=""; PORT_ID=""; VOL_ID=""; CLEANED=""
 ok()   { echo "PASS $*" | tee -a "$OUT/verdict.txt"; pass=$((pass+1)); }
 bad()  { echo "FAIL $*" | tee -a "$OUT/verdict.txt"; fail=$((fail+1)); }
 note() { echo "NOTE $*" | tee -a "$OUT/verdict.txt"; }
@@ -169,6 +170,8 @@ EOF
     [ "$(os flavor show "$FLAVOR_ID" -f value -c os-flavor-access:is_public 2>/dev/null)" = True ] || void "flavor $FLAVOR_NAME is not public"
     IMAGE_ID=$(os image show "$IMAGE_NAME" -f value -c id 2>/dev/null) || IMAGE_ID=""
     [ -n "$IMAGE_ID" ] || void "image '$IMAGE_NAME' does not exist"
+    IMAGE_VIS0=$(os image show "$IMAGE_ID" -f value -c visibility 2>/dev/null)
+    case $IMAGE_VIS0 in public|community|private|shared) ;; *) void "image '$IMAGE_NAME' has visibility '$IMAGE_VIS0'" ;; esac
   }
 
   be_setup() {
@@ -217,7 +220,20 @@ except Exception as e:
     for i in $(seq 1 10); do [ "$(osm token issue -f value -c project_id 2>/dev/null)" = "$PROJECT_ID" ] && break; sleep 3; done
     [ "$(osm token issue -f value -c project_id 2>/dev/null)" = "$PROJECT_ID" ] || void "the member cloud does not scope to $P"
     if [ "$SLICE" = full ]; then         # the network, port and volume are for the server and the attachment only
-      osp image show "$IMAGE_ID" -f value -c id >/dev/null 2>&1 || void "image '$IMAGE_NAME' is not visible from the proof project"
+      # A private image (openstack-helm's bootstrap image is private: true) is given to this one project the way Glance
+      # provides for it: visibility shared, the project added as a member, the member accepting. Undone at the end.
+      if [ "$IMAGE_VIS0" = private ] || [ "$IMAGE_VIS0" = shared ]; then
+        if [ "$IMAGE_VIS0" = private ]; then
+          os image set --shared "$IMAGE_ID" >/dev/null 2>"$OUT/err.txt" || void "could not make image '$IMAGE_NAME' shared ($(head -c 300 "$OUT/err.txt"))"
+        fi
+        IMAGE_SHARED=1
+        os image add project "$IMAGE_ID" "$PROJECT_ID" >/dev/null 2>"$OUT/err.txt" \
+          || void "could not share image '$IMAGE_NAME' with $P ($(head -c 300 "$OUT/err.txt"))"
+        osm image set --accept "$IMAGE_ID" >/dev/null 2>"$OUT/err.txt" \
+          || void "the member of $P could not accept image '$IMAGE_NAME' ($(head -c 300 "$OUT/err.txt"))"
+        note "image '$IMAGE_NAME' is $IMAGE_VIS0: shared with $P only, for this run; the share is removed and the visibility restored at the end"
+      fi
+      osm image show "$IMAGE_ID" -f value -c id >/dev/null 2>&1 || void "image '$IMAGE_NAME' is not visible to the member of the proof project"
       NET_ID=$(osp network create "$P-net" -f value -c id 2>"$OUT/err.txt") || void "could not create the network ($(head -c 300 "$OUT/err.txt"))"
       SUBNET_ID=$(osp subnet create "$P-subnet" --network "$NET_ID" --subnet-range 10.251.0.0/24 -f value -c id 2>"$OUT/err.txt") \
         || void "could not create the subnet ($(head -c 300 "$OUT/err.txt"))"
@@ -257,6 +273,12 @@ sys.exit(0 if (e-datetime.datetime.now(datetime.timezone.utc)).total_seconds() >
 
   be_project_scan() {  # name kind id: what remains in Nova and Neutron/Cinder, for the leftover report
     [ -n "$PROJECT_ID" ] || return 0
+    if [ -n "$IMAGE_SHARED" ]; then   # read as admin: still readable once the project is gone
+      local v; v=$(os image show "$IMAGE_ID" -f value -c visibility 2>/dev/null)
+      [ "$v" = "$IMAGE_VIS0" ] || echo "image $IMAGE_ID visibility '$v', was '$IMAGE_VIS0' before the run"
+      if os image member list "$IMAGE_ID" -f value -c "Member ID" 2>/dev/null | grep -x -- "$PROJECT_ID" > /dev/null; then
+        echo "image $IMAGE_ID still shared with $PROJECT_ID"; fi
+    fi
     osp server list --name "^$P" -f value -c ID -c Name 2>/dev/null | sed 's/^/server /'
     osp volume list -f value -c ID -c Name 2>/dev/null | grep -- "$P" | sed 's/^/volume /'
     osp port list -f value -c ID -c Name 2>/dev/null | grep -- "$P" | sed 's/^/port /'
@@ -270,6 +292,10 @@ sys.exit(0 if (e-datetime.datetime.now(datetime.timezone.utc)).total_seconds() >
     [ -z "$PORT_ID" ] || osp port delete "$PORT_ID" >/dev/null 2>&1 || true
     [ -z "$SUBNET_ID" ] || osp subnet delete "$SUBNET_ID" >/dev/null 2>&1 || true
     [ -z "$NET_ID" ] || osp network delete "$NET_ID" >/dev/null 2>&1 || true
+    if [ -n "$IMAGE_SHARED" ]; then
+      os image remove project "$IMAGE_ID" "$PROJECT_ID" >/dev/null 2>&1 || true
+      [ "$IMAGE_VIS0" = shared ] || os image set --private "$IMAGE_ID" >/dev/null 2>&1 || true
+    fi
     local left; left=$(be_project_scan)
     [ -n "$left" ] || os project delete "$PROJECT_ID" >/dev/null 2>&1 || true
     [ -z "$MEMBER_ID" ] || os user delete "$MEMBER_ID" >/dev/null 2>&1 || true   # after the member's key pair is gone
