@@ -388,6 +388,17 @@ try: d=json.load(sys.stdin)
 except Exception: sys.exit()
 print(next((c.get("status","") for c in d.get("status",{}).get("conditions",[]) if c.get("type")==sys.argv[1]), ""))' "${3:-Ready}"; }
 ready()     { [ "$(cond "$1" "$2" Ready)" = True ]; }
+# ready_after <resource> <name> <epoch>: Ready is True AND became True at or after <epoch>. After an edit the controller
+# writes Ready False (Updating) and then True again on its next observe; a plain `ready` right after the edit can still
+# read the Ready=True left over from BEFORE the edit (seen on a real Nova: the wait ended in that gap).
+ready_after() { k get "$1" "$2" -o json 2>/dev/null | py 'import json,sys,datetime
+d=json.load(sys.stdin); c=next((c for c in d.get("status",{}).get("conditions",[]) if c.get("type")=="Ready"), {})
+t=c.get("lastTransitionTime","")
+ok=c.get("status")=="True" and t and datetime.datetime.fromisoformat(t.replace("Z","+00:00")).timestamp() >= float(sys.argv[1])
+sys.exit(0 if ok else 1)' "$3"; }
+ready_when() { k get "$1" "$2" -o json 2>/dev/null | py 'import json,sys
+d=json.load(sys.stdin); c=next((c for c in d.get("status",{}).get("conditions",[]) if c.get("type")=="Ready"), {})
+print("%s %s since %s" % (c.get("status","?"), c.get("reason",""), c.get("lastTransitionTime","?")))'; }
 crf()       { k get "$1" "$2" -o json > "$OUT/.cr.tmp" 2>/dev/null || return 1; jv "$OUT/.cr.tmp" "$3"; }
 gone()      { ! k get "$1" "$2" >/dev/null 2>&1; }
 nova_code() { nova_raw GET "$1" | py 'import json,sys; print(json.load(sys.stdin)["status"])'; }
@@ -785,44 +796,47 @@ VM_NEW=$P-vm-renamed; AG_NEW=$P-ag-renamed; QK_NEW=9
 # availability_zone, either of which would break server creation for the rest of the run and for others.
 if [ -n "$SID" ] && k get "$(R server)" "$P-vm" >/dev/null 2>&1; then
   save_nova U1.before GET "/servers/$SID"; b4=$(jv "$OUT/U1.before.nova.json" 'd["body"]["server"]["name"]')
+  TU=$(date +%s)
   if edit "$(R server)" "$P-vm" "{\"spec\":{\"server\":{\"name\":\"$VM_NEW\"}}}" U1; then
     UPUTS="$UPUTS /servers/$SID"
-    u1() { ready "$(R server)" "$P-vm" && [ "$(nova_raw GET "/servers/$SID" | py 'import json,sys; print(json.load(sys.stdin)["body"]["server"]["name"])' 2>/dev/null)" = "$VM_NEW" ]; }
+    u1() { ready_after "$(R server)" "$P-vm" "$TU" && [ "$(nova_raw GET "/servers/$SID" | py 'import json,sys; print(json.load(sys.stdin)["body"]["server"]["name"])' 2>/dev/null)" = "$VM_NEW" ]; }
     wait_until 300 "Instance renamed in Nova and Ready" u1
     save_cr U1 "$(R server)" "$P-vm"; save_nova U1 GET "/servers/$SID"
     af=$(jv "$OUT/U1.nova.json" 'd["body"]["server"]["name"]'); want=$(jv "$OUT/U1.cr.json" 'd["spec"]["server"]["name"]')
     crid=$(jv "$OUT/U1.cr.json" 'd["status"]["server"]["id"]'); st=$(jv "$OUT/U1.cr.json" 'd["status"]["server"].get("name")'); n=$(count_servers "^$P-")
-    if [ -n "$b4" ] && [ "$b4" != "$af" ] && [ "$af" = "$want" ] && [ "$crid" = "$SID" ] && [ "$n" = 1 ] && ready "$(R server)" "$P-vm"; then
+    if [ -n "$b4" ] && [ "$b4" != "$af" ] && [ "$af" = "$want" ] && [ "$crid" = "$SID" ] && [ "$n" = 1 ] && ready_after "$(R server)" "$P-vm" "$TU"; then
       ok "U1 Instance renamed: Nova's name '$b4' -> '$af' (the CR's spec; status.server.name '$st'), same id $SID, Ready, exactly 1 server named $P-*"
-    else bad "U1 Instance rename: Nova's name '$b4' -> '$af', CR spec '$want', CR id '$crid' (was $SID), servers named $P-*: $n, Ready: $(cond "$(R server)" "$P-vm")"; fi
+    else bad "U1 Instance rename: Nova's name '$b4' -> '$af', CR spec '$want', CR id '$crid' (was $SID), servers named $P-*: $n, Ready: $(ready_when "$(R server)" "$P-vm"), edit at $(date -u -d @$TU +%FT%TZ 2>/dev/null || echo $TU)"; fi
   else bad "U1 Instance: the edit was refused ($(head -c 300 "$OUT/U1.patch.log"))"; fi
 fi
 if [ -n "$AG_ID" ] && k get "$(R aggregate)" "$P-ag" >/dev/null 2>&1; then
   save_nova U2.before GET "/os-aggregates/$AG_ID"; b4=$(jv "$OUT/U2.before.nova.json" 'd["body"]["aggregate"]["name"]')
+  TU=$(date +%s)
   if edit "$(R aggregate)" "$P-ag" "{\"spec\":{\"aggregate\":{\"name\":\"$AG_NEW\"}}}" U2; then
     UPUTS="$UPUTS /os-aggregates/$AG_ID"
-    u2() { ready "$(R aggregate)" "$P-ag" && [ "$(nova_raw GET "/os-aggregates/$AG_ID" | py 'import json,sys; print(json.load(sys.stdin)["body"]["aggregate"]["name"])' 2>/dev/null)" = "$AG_NEW" ]; }
+    u2() { ready_after "$(R aggregate)" "$P-ag" "$TU" && [ "$(nova_raw GET "/os-aggregates/$AG_ID" | py 'import json,sys; print(json.load(sys.stdin)["body"]["aggregate"]["name"])' 2>/dev/null)" = "$AG_NEW" ]; }
     wait_until 300 "ComputeAggregate renamed in Nova and Ready" u2
     save_cr U2 "$(R aggregate)" "$P-ag"; save_nova U2 GET "/os-aggregates/$AG_ID"
     af=$(jv "$OUT/U2.nova.json" 'd["body"]["aggregate"]["name"]'); want=$(jv "$OUT/U2.cr.json" 'd["spec"]["aggregate"]["name"]')
     crid=$(jv "$OUT/U2.cr.json" 'd["status"]["aggregate"]["id"]'); st=$(jv "$OUT/U2.cr.json" 'd["status"]["aggregate"].get("name")'); n=$(count_aggregates)
-    if [ -n "$b4" ] && [ "$b4" != "$af" ] && [ "$af" = "$want" ] && [ "$crid" = "$AG_ID" ] && [ "$n" = 1 ] && ready "$(R aggregate)" "$P-ag"; then
+    if [ -n "$b4" ] && [ "$b4" != "$af" ] && [ "$af" = "$want" ] && [ "$crid" = "$AG_ID" ] && [ "$n" = 1 ] && ready_after "$(R aggregate)" "$P-ag" "$TU"; then
       ok "U2 ComputeAggregate renamed: Nova's name '$b4' -> '$af' (the CR's spec; status.aggregate.name '$st'), same id $AG_ID, Ready, exactly 1 aggregate named $P-*"
-    else bad "U2 ComputeAggregate rename: Nova's name '$b4' -> '$af', CR spec '$want', CR id '$crid' (was $AG_ID), aggregates named $P-*: $n, Ready: $(cond "$(R aggregate)" "$P-ag")"; fi
+    else bad "U2 ComputeAggregate rename: Nova's name '$b4' -> '$af', CR spec '$want', CR id '$crid' (was $AG_ID), aggregates named $P-*: $n, Ready: $(ready_when "$(R aggregate)" "$P-ag"), edit at $(date -u -d @$TU +%FT%TZ 2>/dev/null || echo $TU)"; fi
   else bad "U2 ComputeAggregate: the edit was refused ($(head -c 300 "$OUT/U2.patch.log"))"; fi
 fi
 if on quota && k get "$(R quota)" "$P-quota" >/dev/null 2>&1; then
   qv='[d["body"]["quota_set"]["key_pairs"], d["body"]["quota_set"]["server_groups"]]'
   save_nova U3.before GET "/os-quota-sets/$PROJECT_ID"; b4=$(jv "$OUT/U3.before.nova.json" "$qv")
+  TU=$(date +%s)
   if edit "$(R quota)" "$P-quota" "{\"spec\":{\"quota_set\":{\"key_pairs\":$QK_NEW,\"server_groups\":$QK_NEW}}}" U3; then
     QK=$QK_NEW; UPUTS="$UPUTS /os-quota-sets/$PROJECT_ID"
-    u3() { ready "$(R quota)" "$P-quota" && [ "$(nova_raw GET "/os-quota-sets/$PROJECT_ID" > "$OUT/.q.tmp"; jv "$OUT/.q.tmp" "$qv")" = "[$QK_NEW, $QK_NEW]" ]; }
+    u3() { ready_after "$(R quota)" "$P-quota" "$TU" && [ "$(nova_raw GET "/os-quota-sets/$PROJECT_ID" > "$OUT/.q.tmp"; jv "$OUT/.q.tmp" "$qv")" = "[$QK_NEW, $QK_NEW]" ]; }
     wait_until 300 "ComputeQuota set in Nova and Ready" u3
     save_cr U3 "$(R quota)" "$P-quota"; save_nova U3 GET "/os-quota-sets/$PROJECT_ID"
     af=$(jv "$OUT/U3.nova.json" "$qv"); want=$(jv "$OUT/U3.cr.json" '[d["spec"]["quota_set"]["key_pairs"], d["spec"]["quota_set"]["server_groups"]]')
-    if [ -n "$b4" ] && [ "$b4" != "$af" ] && [ "$af" = "$want" ] && ready "$(R quota)" "$P-quota"; then
+    if [ -n "$b4" ] && [ "$b4" != "$af" ] && [ "$af" = "$want" ] && ready_after "$(R quota)" "$P-quota" "$TU"; then
       ok "U3 ComputeQuota changed: Nova's [key_pairs, server_groups] $b4 -> $af (the CR's spec) for the proof project, Ready"
-    else bad "U3 ComputeQuota change: Nova's [key_pairs, server_groups] $b4 -> '$af', CR spec $want, Ready: $(cond "$(R quota)" "$P-quota")"; fi
+    else bad "U3 ComputeQuota change: Nova's [key_pairs, server_groups] $b4 -> '$af', CR spec $want, Ready: $(ready_when "$(R quota)" "$P-quota"), edit at $(date -u -d @$TU +%FT%TZ 2>/dev/null || echo $TU)"; fi
   else bad "U3 ComputeQuota: the edit was refused ($(head -c 300 "$OUT/U3.patch.log"))"; fi
 fi
 if [ -n "$SID" ] && on volume_attachment && k get "$(R volume_attachment)" "$P-att" >/dev/null 2>&1; then
