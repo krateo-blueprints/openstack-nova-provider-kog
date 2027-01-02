@@ -2049,11 +2049,13 @@ carrying either, with `Additional properties are not allowed` —
 
 ## Booting on a pre-created Neutron port (`networks[].port`)
 
-> [!WARNING]
-> **Not yet measured against a real Nova.** The field is declared from Nova's own
-> schema; nobody has yet run it. The two open readings below are pending the
-> openstack-as-a-service live run (issue #283). Treat both as unverified until
-> they are recorded here.
+> [!NOTE]
+> **Measured against a real Nova, 2027-01-01:** Nova 2026.1, oasgen-provider
+> 1.24.2, the chart as released in 0.1.17. An `Instance` with
+> `networks: [{port: <id>}]` and no `uuid` went `ACTIVE`, and the pre-created
+> port's `device_id` was that server's id, in two separate runs. Nova can bind
+> that one port only if the create carried it, so `port` reaches the wire (row 1
+> of the table below). The security-group question is still unmeasured.
 
 `spec.server.networks[]` accepts `port`, a Neutron port UUID, alongside `uuid`.
 That makes a three-step wiring possible with **no lookup**:
@@ -2086,17 +2088,18 @@ That behaviour may be **deployment-dependent**, since it can turn on Neutron's
 port-security configuration. When the reading lands it will name the cloud that
 produced it and must not be generalised to "Nova".
 
-Still to be measured, and pending that live run: (a) Nova accepting a uuid-less
+Of the two readings this section waited for, (a), Nova accepting a uuid-less
 `networks: [{port: <id>}]` entry at 2.1 and attaching the server to that port,
-with a plain `{uuid}` entry as the control, and (b) the security-group question
-above.
+is now measured (see the note at the top of this section). The plain `{uuid}`
+control arm was not run, and the port's `device_id` is the stronger control:
+it names the server. (b), the security-group question above, is still open.
 
 ### Reading the live run: the verdict table for `networks[].port` (issue #283)
 
-This subsection says how to **read** the openstack-as-a-service live run. It
-records no result. That run has not been recorded here, and nothing below states
-whether `port` reaches the wire. The observation is the POST body Nova receives
-on server create.
+This subsection says how to **read** a live run. The result is recorded in
+the note at the top of this section, and not below. The observation is the POST
+body Nova receives on server create, or an outcome only that body can produce,
+such as the pre-created port's `device_id` naming the new server.
 
 | observation | verdict | whose finding |
 |---|---|---|
