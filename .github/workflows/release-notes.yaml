@@ -69,7 +69,7 @@ jobs:
     # Pinned to a commit, the org default since 2026-11-22 (krateo-platformops/.github CONTRIBUTING.md); Diego
     # confirmed pinning these calls on 2026-12-26, replacing the earlier @main decisions of 2026-11-07 and
     # 2026-11-18. Every shared call sits on one release, 3.21.0, since 2026-12-29 (Diego's decision).
-    uses: krateo-platformops/.github/.github/workflows/release-notes.yaml@085c20922c85d23f6c59aad6912e175ffb62b1e3 # 3.21.0
+    uses: krateo-platformops/.github/.github/workflows/release-notes.yaml@b9d0853c53b2d2f1ceaa2c90dea26060356dbe62 # 3.22.0
     # Pinned 2026-12-05. @main meant the code that ran was whatever was on main that day, so this
     # repo's 0.1.9-0.1.13 executed PRE-3.4.0 code and published fallback bodies on GREEN runs: the
     # red gate did not exist yet. 3.8.1 ends the run RED on a fallback. Measured end to end by
