@@ -451,6 +451,31 @@ would send a reader to a version the API server does not serve for these kinds
 | server_group | `ComputeServerGroup` | Server Groups |
 | aggregate | `ComputeAggregate` | Host Aggregates |
 | quota | `ComputeQuota` | Quota Sets (Nova admin-only; 403 on a project-scoped credential) |
+| volume_attachment | `ComputeVolumeAttachment` | Server volume attachments (`enabled: false` by default) |
+
+### What an edit of a CR changes in Nova
+
+Measured on 2027-01-01 against a real Nova 2026.1 with oasgen-provider 1.24.2
+and the chart as released in 0.1.17. Each kind was created, observed through a
+full resync with no write, then edited where it has an edit, then deleted.
+
+| Kind | An edit of the CR |
+|---|---|
+| `Instance` | Sent as `PUT /servers/{id}`. At microversion 2.1, which this chart uses, Nova's update takes only `name`, `accessIPv4` and `accessIPv6`, so a rename is applied under the same server id. `flavorRef`, `imageRef`, `key_name`, `metadata` and `networks` are not part of that update: Nova changes them through separate server actions (resize, rebuild), which this chart does not offer. The controller leaves them out of the request and says so on the CR with `UpdateBodyComplete=False`, reason `UpdateBodyPathsPruned`, listing the paths; `Ready` stays `True`. |
+| `ComputeAggregate` | Sent as `PUT /os-aggregates/{id}`; a rename is applied under the same aggregate id. |
+| `ComputeQuota` | Sent as `PUT /os-quota-sets/{tenant_id}`; the new limits are applied. |
+| `ComputeVolumeAttachment` | An edit of `server_id` or `volumeAttachment.volumeId` is refused by the API server (`is immutable`); a different volume or server is a new CR. An edit of `device` is admitted and changes nothing in Nova. See [configuration](./configuration.md). |
+| `ComputeKeypair`, `ComputeServerGroup`, `ComputeFlavor` | Nova has no update for these objects; a different one is a new CR. |
+
+Two readings from the same run are open upstream in oasgen-provider. Deleting
+a `ComputeQuota` CR does not complete, because Nova answers a quota read with
+200 even after the quota is reset, so the controller never sees it gone
+([#452](https://github.com/krateo-blueprints/openstack-nova-provider-kog/issues/452)).
+And when Nova refuses a create with 403 (for example a flavor through a member
+credential), the CR first shows `Ready=False`, reason `AuthorizationDenied`,
+and a later observe replaces that with `NoIdentifierRecorded`
+([krateo-platformops/oasgen-provider#1454](https://github.com/krateo-platformops/oasgen-provider/issues/1454)).
+Nothing is created in Nova in that case, and the CR deletes.
 
 ### Authentication: the `<Kind>Configuration` object
 
